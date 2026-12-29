@@ -1,0 +1,19 @@
+{
+  "name": "5x5 StrongLift Tracker",
+  "short_name": "5x5 Lift",
+  "description": "StrongLifts 5x5 workout tracker with automatic progression, rest timer, and Google Sheets logging",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#F2F2F7",
+  "theme_color": "#E53935",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

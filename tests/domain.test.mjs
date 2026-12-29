@@ -1,0 +1,237 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  createDefaultState,
+  cycleSetRep,
+  startSession,
+  tapSet,
+  finishSession,
+  updateExercise,
+  updateSettings,
+  adjustTimer,
+  hydrateState,
+  formatClock,
+  setRecordSyncStatus,
+} from '../public/js/domain.js';
+import { verifyPasscode, sha256Hex, AuthStore } from '../public/js/auth.js';
+import { buildSheetRows } from '../public/js/sheets.js';
+
+test('default state provides 5 exercises with Deadlift +5lb and Pull-Ups rep-goal mode', () => {
+  const state = createDefaultState();
+  assert.equal(state.exercises.length, 5);
+  assert.equal(state.settings.restSeconds, 90);
+  assert.equal(state.settings.soundEnabled, true);
+
+  const deadlift = state.exercises.find((e) => e.id === 'deadlift');
+  assert.equal(deadlift.incrementLb, 5);
+
+  const squat = state.exercises.find((e) => e.id === 'squat');
+  assert.equal(squat.incrementLb, 2.5);
+
+  const pullups = state.exercises.find((e) => e.id === 'pull-ups');
+  assert.equal(pullups.mode, 'bodyweight_reps');
+  assert.equal(pullups.targetReps, null);
+});
+
+test('initial use requires starting weights and Pull-Ups rep goal before starting', () => {
+  const state = createDefaultState();
+  assert.throws(() => startSession(state, ['squat']), /starting values/i);
+  assert.throws(() => startSession(state, ['pull-ups']), /starting values/i);
+
+  const started = startSession(
+    state,
+    ['squat', 'pull-ups'],
+    {
+      squat: { weight: 135, targetReps: 5 },
+      'pull-ups': { targetReps: 8 },
+    },
+    1000
+  );
+  assert.equal(started.activeSession.exercises.length, 2);
+  assert.equal(started.activeSession.exercises[0].weight, 135);
+  assert.equal(started.activeSession.exercises[1].targetReps, 8);
+  assert.deepEqual(started.activeSession.exercises[0].sets, [null, null, null, null, null]);
+});
+
+test('cycleSetRep marks target reps on first tap, counts down on failure taps, then resets', () => {
+  let step = cycleSetRep(null, 5);
+  assert.deepEqual(step, { next: 5, isSuccess: true });
+
+  for (const expected of [4, 3, 2, 1, 0]) {
+    step = cycleSetRep(step.next, 5);
+    assert.deepEqual(step, { next: expected, isSuccess: false });
+  }
+
+  step = cycleSetRep(step.next, 5);
+  assert.deepEqual(step, { next: null, isSuccess: false });
+});
+
+test('tapSet starts 1:30 rest timer on successful set and respects custom rest setting', () => {
+  let state = createDefaultState();
+  state = startSession(
+    state,
+    ['squat', 'pull-ups'],
+    {
+      squat: { weight: 135, targetReps: 5 },
+      'pull-ups': { targetReps: 7 },
+    },
+    1000
+  );
+
+  // Tap Squat set 0 -> marks 5 and starts 90s rest timer
+  const first = tapSet(state, 'squat', 0, 5000);
+  assert.equal(first.timerStarted, true);
+  assert.equal(first.nextReps, 5);
+  assert.equal(first.state.restTimer.durationMs, 90_000);
+  assert.equal(first.state.restTimer.endsAt, 95_000);
+
+  // Tap again -> decrements to 4 (failure), does not restart timer
+  const second = tapSet(first.state, 'squat', 0, 6000);
+  assert.equal(second.timerStarted, false);
+  assert.equal(second.nextReps, 4);
+  assert.equal(second.state.restTimer.endsAt, 95_000);
+
+  // Change rest setting to 2:00 (120s), then succeed on Pull-Ups set 0 -> 7 reps + 120s timer
+  let custom = updateSettings(second.state, { restSeconds: 120 });
+  const pullupTap = tapSet(custom, 'pull-ups', 0, 10_000);
+  assert.equal(pullupTap.timerStarted, true);
+  assert.equal(pullupTap.nextReps, 7);
+  assert.equal(pullupTap.state.restTimer.durationMs, 120_000);
+  assert.equal(pullupTap.state.restTimer.endsAt, 130_000);
+});
+
+test('finishSession logs history and auto-increments +2.5lb standard, +5lb deadlift, holds on failure, and leaves pull-ups rep-based', () => {
+  let state = createDefaultState();
+  state = startSession(
+    state,
+    ['squat', 'bench-press', 'deadlift', 'pull-ups'],
+    {
+      squat: { weight: 135, targetReps: 5 },
+      'bench-press': { weight: 155, targetReps: 5 },
+      deadlift: { weight: 225, targetReps: 5 },
+      'pull-ups': { targetReps: 8 },
+    },
+    1000
+  );
+
+  // Squat: 5x5 success
+  for (let i = 0; i < 5; i++) {
+    state = tapSet(state, 'squat', i, 2000 + i * 1000).state;
+  }
+
+  // Bench Press: 5, 5, 5, 4, 3 (failure on sets 4 & 5)
+  for (let i = 0; i < 5; i++) {
+    state = tapSet(state, 'bench-press', i, 10_000 + i * 1000).state;
+  }
+  state = tapSet(state, 'bench-press', 3, 20_000).state; // 5 -> 4
+  state = tapSet(state, 'bench-press', 4, 21_000).state; // 5 -> 4
+  state = tapSet(state, 'bench-press', 4, 22_000).state; // 4 -> 3
+
+  // Deadlift: 5x5 success
+  for (let i = 0; i < 5; i++) {
+    state = tapSet(state, 'deadlift', i, 30_000 + i * 1000).state;
+  }
+
+  // Pull-Ups: 5x8 success
+  for (let i = 0; i < 5; i++) {
+    state = tapSet(state, 'pull-ups', i, 40_000 + i * 1000).state;
+  }
+
+  const { state: after, record } = finishSession(state, 90_000);
+  assert.equal(after.activeSession, null);
+  assert.equal(after.restTimer, null);
+  assert.equal(after.history.length, 1);
+  assert.equal(record.exercises.length, 4);
+
+  const squatCatalog = after.exercises.find((e) => e.id === 'squat');
+  const benchCatalog = after.exercises.find((e) => e.id === 'bench-press');
+  const deadliftCatalog = after.exercises.find((e) => e.id === 'deadlift');
+  const pullupCatalog = after.exercises.find((e) => e.id === 'pull-ups');
+
+  assert.equal(squatCatalog.currentWeight, 137.5);
+  assert.equal(benchCatalog.currentWeight, 155);
+  assert.equal(deadliftCatalog.currentWeight, 230);
+  assert.equal(pullupCatalog.currentWeight, null);
+  assert.equal(pullupCatalog.targetReps, 8);
+});
+
+test('renaming an exercise updates catalog and active session', () => {
+  let state = createDefaultState();
+  state = startSession(state, ['overhead-press'], { 'overhead-press': { weight: 95, targetReps: 5 } }, 1000);
+  state = updateExercise(state, 'overhead-press', { name: 'Barbell Row' });
+
+  assert.equal(state.exercises.find((e) => e.id === 'overhead-press').name, 'Barbell Row');
+  assert.equal(state.activeSession.exercises[0].name, 'Barbell Row');
+});
+
+test('adjustTimer and formatClock work accurately', () => {
+  let state = createDefaultState();
+  state = startSession(state, ['squat'], { squat: { weight: 100, targetReps: 5 } }, 1000);
+  state = tapSet(state, 'squat', 0, 10_000).state; // endsAt = 100_000
+
+  state = adjustTimer(state, 30_000, 40_000); // remaining was 60s -> now 90s -> endsAt = 130_000
+  assert.equal(state.restTimer.endsAt, 130_000);
+  assert.equal(formatClock(90), '1:30');
+  assert.equal(formatClock(5), '0:05');
+  assert.equal(formatClock(0), '0:00');
+});
+
+test('hydrateState safely restores valid JSON and falls back on bad input', () => {
+  const initial = createDefaultState();
+  const roundTripped = hydrateState(JSON.parse(JSON.stringify(initial)));
+  assert.deepEqual(roundTripped, initial);
+
+  const fallback = hydrateState(null);
+  assert.equal(fallback.exercises.length, 5);
+});
+
+test('auth computes standard SHA-256 and rejects invalid passwords', () => {
+  // Standard FIPS 180-4 test vector for "abc"
+  assert.equal(
+    sha256Hex('abc'),
+    'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+  );
+  assert.equal(verifyPasscode('wrong_pass'), false);
+  assert.equal(verifyPasscode(''), false);
+
+  const auth = new AuthStore(null);
+  assert.equal(auth.isUnlocked(), false);
+  assert.equal(auth.unlock('nope'), false);
+  assert.equal(auth.isUnlocked(), false);
+});
+
+test('buildSheetRows formats workout date, time, sets, and progression accurately', () => {
+  let state = createDefaultState();
+  state = updateSettings(state, { sheetsWebhookUrl: 'https://script.google.com/macros/s/test/exec' });
+  state = startSession(
+    state,
+    ['deadlift', 'pull-ups'],
+    { deadlift: { weight: 225, targetReps: 5 }, 'pull-ups': { targetReps: 8 } },
+    Date.UTC(2026, 11, 29, 14, 0, 0)
+  );
+  for (let i = 0; i < 5; i++) {
+    state = tapSet(state, 'deadlift', i, Date.UTC(2026, 11, 29, 14, 5 + i, 0)).state;
+    state = tapSet(state, 'pull-ups', i, Date.UTC(2026, 11, 29, 14, 15 + i, 0)).state;
+  }
+  const { state: after, record } = finishSession(state, Date.UTC(2026, 11, 29, 14, 30, 0));
+  assert.equal(record.syncStatus, 'pending');
+
+  const rows = buildSheetRows(record);
+  assert.equal(rows.length, 2);
+  assert.match(rows[0].date, /^\d{4}-\d{2}-\d{2}$/);
+  assert.match(rows[0].time, /^\d{2}:\d{2}:\d{2}$/);
+  assert.equal(rows[0].exercise, 'Deadlift');
+  assert.equal(rows[0].weightLb, 225);
+  assert.equal(rows[0].nextWeightLb, 230);
+  assert.equal(rows[0].weightDeltaLb, 5);
+  assert.equal(rows[0].result, 'Success');
+  assert.equal(rows[0].totalReps, 25);
+
+  assert.equal(rows[1].exercise, 'Pull-Ups');
+  assert.equal(rows[1].mode, 'Rep Goal');
+  assert.equal(rows[1].targetReps, 8);
+  assert.equal(rows[1].totalReps, 40);
+
+  const synced = setRecordSyncStatus(after, record.id, 'synced', '');
+  assert.equal(synced.history[0].syncStatus, 'synced');
+});

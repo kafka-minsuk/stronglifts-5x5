@@ -1,0 +1,11 @@
+{
+  "name": "stronglifts-5x5",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "StrongLifts 5x5 mobile web app for iPhone Safari",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test tests/*.test.mjs"
+  }
+}
