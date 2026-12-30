@@ -8,6 +8,8 @@ export const SETS_PER_EXERCISE = 5;
 export const DEFAULT_REST_SECONDS = 90;
 export const DEFAULT_WEIGHT_INCREMENT_LB = 2.5;
 export const DEADLIFT_WEIGHT_INCREMENT_LB = 5;
+export const DEFAULT_SHEETS_WEBHOOK_URL =
+  'https://script.google.com/macros/s/AKfycbzGDr7oy6GkCs6maY1xYu2qMCwKfT060LvV3VbAePWsUqEpw_O2HgraHwLx9wtcokcX/exec';
 
 /**
  * @typedef {'weighted' | 'bodyweight_reps'} ExerciseMode
@@ -141,7 +143,7 @@ export function createDefaultState() {
       restSeconds: DEFAULT_REST_SECONDS,
       soundEnabled: true,
       theme: 'light',
-      sheetsWebhookUrl: '',
+      sheetsWebhookUrl: DEFAULT_SHEETS_WEBHOOK_URL,
     },
     lastSelectedIds: exercises.map((e) => e.id),
   };
@@ -246,9 +248,10 @@ export function hydrateState(raw) {
         : true,
     theme: candidate.settings?.theme === 'dark' ? 'dark' : 'light',
     sheetsWebhookUrl:
-      typeof candidate.settings?.sheetsWebhookUrl === 'string'
+      typeof candidate.settings?.sheetsWebhookUrl === 'string' &&
+      candidate.settings.sheetsWebhookUrl.trim() !== ''
         ? candidate.settings.sheetsWebhookUrl.trim()
-        : '',
+        : DEFAULT_SHEETS_WEBHOOK_URL,
   };
 
   const validIds = new Set(exercises.map((e) => e.id));
