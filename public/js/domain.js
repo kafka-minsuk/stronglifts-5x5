@@ -5,6 +5,7 @@
 
 export const STATE_VERSION = 4;
 export const SETS_PER_EXERCISE = 5;
+export const DELOAD_STRIKE_THRESHOLD = 3;
 export const DEFAULT_REST_SECONDS = 90;
 export const DEFAULT_WEIGHT_INCREMENT_LB = 5;
 export const DEADLIFT_WEIGHT_INCREMENT_LB = 5;
@@ -22,7 +23,8 @@ export const DEFAULT_SHEETS_WEBHOOK_URL =
  * @property {ExerciseMode} mode
  * @property {number | null} currentWeight - Weight in lb (null until initialized on first use)
  * @property {number} incrementLb - Auto-progression increment on 5x5 success
- * @property {number | null} targetReps - Target reps per set (null until initialized; default 5 for weighted on initial prompt, user-entered goal for Pull-Ups)
+ * @property {number | null} targetReps - Target reps per set
+ * @property {number} failStreak - Consecutive failed sessions at current weight
  *
  * @typedef {Object} ActiveExercise
  * @property {string} exerciseId
@@ -37,6 +39,7 @@ export const DEFAULT_SHEETS_WEBHOOK_URL =
  * @property {string} id
  * @property {number} startedAt
  * @property {ActiveExercise[]} exercises
+ * @property {string} notes
  *
  * @typedef {Object} RestTimer
  * @property {number} startedAt
@@ -55,12 +58,16 @@ export const DEFAULT_SHEETS_WEBHOOK_URL =
  * @property {boolean} succeeded
  * @property {number | null} nextWeight
  * @property {number} weightDelta
+ * @property {number} [failStreak]
+ * @property {boolean} [deloadRecommended]
+ * @property {number | null} [deloadWeight]
  *
  * @typedef {Object} SessionRecord
  * @property {string} id
  * @property {number} startedAt
  * @property {number} finishedAt
  * @property {CompletedExerciseSummary[]} exercises
+ * @property {string} [notes]
  * @property {'none' | 'pending' | 'synced' | 'failed'} [syncStatus]
  * @property {string} [syncError]
  *
@@ -95,6 +102,7 @@ export function createDefaultExercises() {
       currentWeight: null,
       incrementLb: 0,
       targetReps: 4,
+      failStreak: 0,
     },
     {
       id: 'squat',
@@ -103,6 +111,7 @@ export function createDefaultExercises() {
       currentWeight: 119.1,
       incrementLb: DEFAULT_WEIGHT_INCREMENT_LB,
       targetReps: 5,
+      failStreak: 0,
     },
     {
       id: 'overhead-press',
@@ -111,6 +120,7 @@ export function createDefaultExercises() {
       currentWeight: 69.1,
       incrementLb: DEFAULT_WEIGHT_INCREMENT_LB,
       targetReps: 5,
+      failStreak: 0,
     },
     {
       id: 'bench-press',
@@ -119,6 +129,7 @@ export function createDefaultExercises() {
       currentWeight: 99.1,
       incrementLb: DEFAULT_WEIGHT_INCREMENT_LB,
       targetReps: 5,
+      failStreak: 0,
     },
     {
       id: 'deadlift',
@@ -127,6 +138,7 @@ export function createDefaultExercises() {
       currentWeight: 99.1,
       incrementLb: DEADLIFT_WEIGHT_INCREMENT_LB,
       targetReps: 5,
+      failStreak: 0,
     },
   ];
 }
@@ -143,6 +155,7 @@ export function createInitialHistory() {
       id: 'seed-2026-12-28',
       startedAt,
       finishedAt,
+      notes: '20kg bar baseline session',
       syncStatus: 'synced',
       syncError: '',
       exercises: [
@@ -399,7 +412,12 @@ function sanitizeExercise(raw) {
       ? raw.targetReps
       : null;
 
-  return { id, name, mode, currentWeight, incrementLb, targetReps };
+  const failStreak =
+    mode === 'weighted' && typeof raw?.failStreak === 'number' && Number.isInteger(raw.failStreak) && raw.failStreak >= 0
+      ? raw.failStreak
+      : 0;
+
+  return { id, name, mode, currentWeight, incrementLb, targetReps, failStreak };
 }
 
 function sanitizeActiveSession(raw) {
@@ -409,6 +427,7 @@ function sanitizeActiveSession(raw) {
   return {
     id: typeof raw.id === 'string' ? raw.id : makeId('sess'),
     startedAt: typeof raw.startedAt === 'number' ? raw.startedAt : Date.now(),
+    notes: typeof raw.notes === 'string' ? raw.notes : '',
     exercises: raw.exercises.map((ex) => ({
       exerciseId: String(ex.exerciseId),
       name: String(ex.name || 'Exercise'),
@@ -515,6 +534,7 @@ export function startSession(state, selectedIds, overrides = {}, nowMs = Date.no
   const activeSession = {
     id: makeId('sess'),
     startedAt: nowMs,
+    notes: '',
     exercises: chosen.map((ex) => ({
       exerciseId: ex.id,
       name: ex.name,
@@ -600,12 +620,120 @@ export function tapSet(state, exerciseId, setIndex, nowMs = Date.now()) {
 }
 
 /**
+ * Compute a 10% deload weight snapped cleanly to the barbell + plate increment grid.
+ * @param {number} weightLb
+ * @param {number} [barWeightLb]
+ * @param {number} [stepLb]
+ * @returns {number}
+ */
+export function computeDeloadWeight(
+  weightLb,
+  barWeightLb = DEFAULT_BAR_WEIGHT_LB,
+  stepLb = DEFAULT_WEIGHT_INCREMENT_LB
+) {
+  const safeStep = stepLb > 0 ? stepLb : 5;
+  const rawTarget = weightLb * 0.9;
+  if (rawTarget <= barWeightLb) return roundWeight(barWeightLb);
+  const plates = rawTarget - barWeightLb;
+  const snappedPlates = Math.max(0, Math.round(plates / safeStep) * safeStep);
+  return roundWeight(barWeightLb + snappedPlates);
+}
+
+/**
+ * Compute progressive warmup sets for a weighted working lift.
+ * Returns empty array if working weight is near empty bar.
+ *
+ * @param {number | null} workingWeightLb
+ * @param {number} [barWeightLb]
+ * @param {number} [stepLb]
+ * @param {boolean} [hasMicroPlates]
+ * @returns {{ label: string, weightLb: number, platesCalc: ReturnType<typeof calculatePlatesPerSide> }[]}
+ */
+export function calculateWarmupSets(
+  workingWeightLb,
+  barWeightLb = DEFAULT_BAR_WEIGHT_LB,
+  stepLb = DEFAULT_WEIGHT_INCREMENT_LB,
+  hasMicroPlates = false
+) {
+  if (workingWeightLb === null || !Number.isFinite(workingWeightLb)) return [];
+  const loadable = roundWeight(workingWeightLb - barWeightLb);
+  if (loadable < 15) return [];
+
+  const grid = hasMicroPlates ? 2.5 : Math.max(5, stepLb || 5);
+  const snap = (pct) => {
+    const rawPlates = workingWeightLb * pct - barWeightLb;
+    const steps = Math.max(1, Math.floor(rawPlates / grid));
+    return roundWeight(barWeightLb + steps * grid);
+  };
+
+  /** @type {{ label: string, weightLb: number }[]} */
+  const rawSets = [{ label: '2×5', weightLb: roundWeight(barWeightLb) }];
+
+  if (loadable >= 45) {
+    const w50 = snap(0.5);
+    if (w50 > barWeightLb && w50 < workingWeightLb) {
+      rawSets.push({ label: '1×5', weightLb: w50 });
+    }
+  }
+
+  const w75 = snap(0.75);
+  const prev = rawSets[rawSets.length - 1].weightLb;
+  if (w75 > prev && w75 < workingWeightLb) {
+    rawSets.push({ label: '1×3', weightLb: w75 });
+  }
+
+  return rawSets.map((s) => ({
+    ...s,
+    platesCalc: calculatePlatesPerSide(s.weightLb, barWeightLb, hasMicroPlates),
+  }));
+}
+
+/**
+ * Update notes attached to the active session.
+ * @param {AppState} state
+ * @param {string} notes
+ * @returns {AppState}
+ */
+export function updateActiveSessionNotes(state, notes) {
+  if (!state.activeSession) return state;
+  return {
+    ...state,
+    activeSession: {
+      ...state.activeSession,
+      notes: String(notes || '').slice(0, 280),
+    },
+  };
+}
+
+/**
+ * Apply a 10% deload to a weighted exercise and reset its failure streak.
+ * @param {AppState} state
+ * @param {string} exerciseId
+ * @returns {AppState}
+ */
+export function applyDeload(state, exerciseId) {
+  const { barWeightLb } = state.settings;
+  return {
+    ...state,
+    exercises: state.exercises.map((ex) => {
+      if (ex.id !== exerciseId || ex.mode !== 'weighted' || ex.currentWeight === null) {
+        return ex;
+      }
+      const nextWeight = computeDeloadWeight(ex.currentWeight, barWeightLb, ex.incrementLb);
+      return {
+        ...ex,
+        currentWeight: nextWeight,
+        failStreak: 0,
+      };
+    }),
+  };
+}
+
+/**
  * Finish the active session:
- * - Logs each exercise's weight, reps, and success state into history.
- * - Automatically increases weight by incrementLb (+2.5 lb default, +5 lb Deadlift)
- *   for each weighted exercise where all 5 sets succeeded.
- * - Keeps weight unchanged if any set failed or was left incomplete.
- * - Pull-ups (bodyweight_reps) logs sets without weight auto-increment.
+ * - Logs each exercise's weight, reps, success state, and session notes into history.
+ * - Automatically increases weight by incrementLb for each weighted exercise where all 5 sets succeeded.
+ * - Tracks consecutive failStreak and flags a 10% deload recommendation on 3 misses in a row.
  *
  * @param {AppState} state
  * @param {number} [nowMs]
@@ -616,25 +744,44 @@ export function finishSession(state, nowMs = Date.now()) {
     return { state, record: null };
   }
 
+  const catalogById = new Map(state.exercises.map((e) => [e.id, e]));
   const progressionMap = new Map();
   /** @type {CompletedExerciseSummary[]} */
   const summaries = state.activeSession.exercises.map((ex) => {
     const succeeded = isExerciseSucceeded(ex);
+    const catalogEx = catalogById.get(ex.exerciseId);
+    const prevStreak = catalogEx?.failStreak || 0;
     let nextWeight = ex.weight;
     let weightDelta = 0;
+    let nextFailStreak = 0;
+    let deloadRecommended = false;
+    let deloadWeight = null;
 
     if (ex.mode === 'weighted' && ex.weight !== null) {
       if (succeeded) {
         weightDelta = ex.incrementLb;
         nextWeight = roundWeight(ex.weight + ex.incrementLb);
+        nextFailStreak = 0;
+      } else {
+        nextFailStreak = prevStreak + 1;
+        if (nextFailStreak >= DELOAD_STRIKE_THRESHOLD) {
+          deloadRecommended = true;
+          deloadWeight = computeDeloadWeight(
+            ex.weight,
+            state.settings.barWeightLb,
+            ex.incrementLb
+          );
+        }
       }
       progressionMap.set(ex.exerciseId, {
         currentWeight: nextWeight,
         targetReps: ex.targetReps,
+        failStreak: nextFailStreak,
       });
     } else {
       progressionMap.set(ex.exerciseId, {
         targetReps: ex.targetReps,
+        failStreak: 0,
       });
     }
 
@@ -648,6 +795,9 @@ export function finishSession(state, nowMs = Date.now()) {
       succeeded,
       nextWeight,
       weightDelta,
+      failStreak: nextFailStreak,
+      deloadRecommended,
+      deloadWeight,
     };
   });
 
@@ -656,6 +806,7 @@ export function finishSession(state, nowMs = Date.now()) {
     id: state.activeSession.id,
     startedAt: state.activeSession.startedAt,
     finishedAt: nowMs,
+    notes: (state.activeSession.notes || '').trim(),
     exercises: summaries,
     syncStatus: state.settings.sheetsWebhookUrl ? 'pending' : 'none',
     syncError: '',
@@ -670,6 +821,7 @@ export function finishSession(state, nowMs = Date.now()) {
         ? { currentWeight: prog.currentWeight }
         : {}),
       targetReps: prog.targetReps,
+      failStreak: prog.failStreak,
     };
   });
 
@@ -743,6 +895,10 @@ export function updateExercise(state, exerciseId, patch) {
       currentWeight,
       incrementLb,
       targetReps,
+      failStreak:
+        patch.currentWeight !== undefined && patch.currentWeight !== ex.currentWeight
+          ? 0
+          : ex.failStreak || 0,
     };
   });
 
@@ -855,6 +1011,7 @@ export function addExercise(state, input) {
         : mode === 'weighted'
           ? 5
           : null,
+    failStreak: 0,
   };
 
   return {
@@ -1018,6 +1175,163 @@ export function calculatePlatesPerSide(
     perSideLb,
     plates,
     remainderLb: remaining > 0.05 ? remaining : 0,
+  };
+}
+
+/**
+ * Reconstruct session history and latest exercise progression idempotently from
+ * rows returned by Google Apps Script pull_history.
+ * Guards raw external values at this boundary and produces clean domain records.
+ *
+ * @param {AppState} state
+ * @param {Array<Record<string, any>>} rawRows
+ * @returns {{ state: AppState, importedSessions: number }}
+ */
+export function applyPulledSheetData(state, rawRows) {
+  if (!Array.isArray(rawRows) || rawRows.length === 0) {
+    return { state, importedSessions: 0 };
+  }
+
+  const catalogByLowerName = new Map(
+    state.exercises.map((ex) => [ex.name.trim().toLowerCase(), ex])
+  );
+  const nextExercises = state.exercises.map((ex) => ({ ...ex }));
+
+  /** @type {Map<string, { id: string, startedAt: number, finishedAt: number, notes: string, exercises: CompletedExerciseSummary[] }>} */
+  const sessionMap = new Map();
+
+  for (const row of rawRows) {
+    const exerciseName = String(row.exercise || '').trim();
+    if (!exerciseName) continue;
+
+    const dateStr = String(row.date || '').trim();
+    const timeStr = String(row.time || '12:00:00').trim() || '12:00:00';
+    const parsedTs = Date.parse(`${dateStr}T${timeStr}`);
+    const finishedAt = Number.isFinite(parsedTs) ? parsedTs : Date.now();
+    const durationMin = Math.max(1, Number(row.durationMin) || 30);
+    const startedAt = finishedAt - durationMin * 60_000;
+    const sessionId =
+      String(row.sessionId || '').trim() || `sheet-${dateStr || finishedAt}-${timeStr}`;
+
+    const modeStr = String(row.mode || '').toLowerCase();
+    const mode = modeStr.includes('rep') ? 'bodyweight_reps' : 'weighted';
+    const weightNum =
+      mode === 'weighted' && row.weightLb !== '' && row.weightLb !== null && row.weightLb !== undefined
+        ? roundWeight(Number(row.weightLb))
+        : null;
+    const nextWeightNum =
+      mode === 'weighted' && row.nextWeightLb !== '' && row.nextWeightLb !== null && row.nextWeightLb !== undefined
+        ? roundWeight(Number(row.nextWeightLb))
+        : weightNum;
+    const deltaNum =
+      mode === 'weighted' && row.weightDeltaLb !== '' && row.weightDeltaLb !== null && row.weightDeltaLb !== undefined
+        ? roundWeight(Number(row.weightDeltaLb))
+        : 0;
+    const targetReps = Math.max(1, Math.round(Number(row.targetReps) || 5));
+
+    const parseSet = (v) => {
+      if (v === '' || v === null || v === undefined) return null;
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
+    };
+    const sets = [
+      parseSet(row.set1),
+      parseSet(row.set2),
+      parseSet(row.set3),
+      parseSet(row.set4),
+      parseSet(row.set5),
+    ];
+    const succeeded = String(row.result || '').toLowerCase() === 'success';
+    const note = String(row.notes || '').trim();
+
+    let catalogEx = catalogByLowerName.get(exerciseName.toLowerCase());
+    if (!catalogEx) {
+      catalogEx = {
+        id: makeId('ex'),
+        name: exerciseName,
+        mode,
+        currentWeight: mode === 'weighted' ? nextWeightNum : null,
+        incrementLb: mode === 'weighted' ? (deltaNum > 0 ? deltaNum : DEFAULT_WEIGHT_INCREMENT_LB) : 0,
+        targetReps,
+        failStreak: 0,
+      };
+      nextExercises.push(catalogEx);
+      catalogByLowerName.set(exerciseName.toLowerCase(), catalogEx);
+    }
+
+    let bucket = sessionMap.get(sessionId);
+    if (!bucket) {
+      bucket = {
+        id: sessionId,
+        startedAt,
+        finishedAt,
+        notes: note,
+        exercises: [],
+      };
+      sessionMap.set(sessionId, bucket);
+    } else if (!bucket.notes && note) {
+      bucket.notes = note;
+    }
+
+    bucket.exercises.push({
+      exerciseId: catalogEx.id,
+      name: exerciseName,
+      mode,
+      weight: weightNum,
+      targetReps,
+      sets,
+      succeeded,
+      nextWeight: nextWeightNum,
+      weightDelta: deltaNum,
+    });
+  }
+
+  /** @type {SessionRecord[]} */
+  const pulledRecords = Array.from(sessionMap.values())
+    .sort((a, b) => b.finishedAt - a.finishedAt)
+    .map((b) => ({
+      ...b,
+      syncStatus: 'synced',
+      syncError: '',
+    }));
+
+  // Preserve any local unsynced records not yet in the sheet
+  const pulledIds = new Set(pulledRecords.map((r) => r.id));
+  const localUnsynced = state.history.filter(
+    (r) => !pulledIds.has(r.id) && r.syncStatus !== 'synced'
+  );
+  const mergedHistory = [...localUnsynced, ...pulledRecords].sort(
+    (a, b) => b.finishedAt - a.finishedAt
+  );
+
+  // Recompute each exercise's latest working weight, targetReps, and consecutive failStreak chronologically
+  const chronological = [...mergedHistory].reverse();
+  const exerciseById = new Map(nextExercises.map((e) => [e.id, e]));
+  for (const ex of nextExercises) {
+    ex.failStreak = 0;
+  }
+
+  for (const rec of chronological) {
+    for (const item of rec.exercises) {
+      const target = exerciseById.get(item.exerciseId);
+      if (!target) continue;
+      target.targetReps = item.targetReps;
+      if (target.mode === 'weighted') {
+        if (item.nextWeight !== null && Number.isFinite(item.nextWeight)) {
+          target.currentWeight = item.nextWeight;
+        }
+        target.failStreak = item.succeeded ? 0 : (target.failStreak || 0) + 1;
+      }
+    }
+  }
+
+  return {
+    state: {
+      ...state,
+      exercises: nextExercises,
+      history: mergedHistory,
+    },
+    importedSessions: pulledRecords.length,
   };
 }
 

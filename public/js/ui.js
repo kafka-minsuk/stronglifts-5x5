@@ -1,10 +1,15 @@
 import {
   addExercise,
   adjustTimer,
+  applyDeload,
+  applyPulledSheetData,
   calculatePlatesPerSide,
+  calculateWarmupSets,
   cancelSession,
+  computeDeloadWeight,
   deleteExercise,
   deleteHistoryRecord,
+  DELOAD_STRIKE_THRESHOLD,
   dismissTimer,
   finishSession,
   formatClock,
@@ -18,10 +23,15 @@ import {
   startSession,
   tapSet,
   updateActiveExerciseTarget,
+  updateActiveSessionNotes,
   updateExercise,
   updateSettings,
 } from './domain.js';
-import { syncSessionToSheets, testSheetsConnection } from './sheets.js';
+import {
+  pullHistoryFromSheets,
+  syncSessionToSheets,
+  testSheetsConnection,
+} from './sheets.js';
 
 function escapeHtml(str) {
   return String(str)
@@ -106,6 +116,42 @@ function renderPlateStrip(weightLb, settings) {
   `;
 }
 
+function renderWarmupBox(ex, settings) {
+  const warmups = calculateWarmupSets(
+    ex.weight,
+    settings.barWeightLb,
+    ex.incrementLb,
+    settings.hasMicroPlates
+  );
+  if (warmups.length === 0) return '';
+
+  const rows = warmups
+    .map((w) => {
+      const sideText = w.platesCalc?.barOnly
+        ? 'Empty bar'
+        : w.platesCalc?.plates?.length
+          ? `${w.platesCalc.plates.join(' + ')} lb / side`
+          : 'Empty bar';
+      return `
+        <div class="warmup-row">
+          <span><strong>${escapeHtml(w.label)}</strong> · ${escapeHtml(formatWeight(w.weightLb))}</span>
+          <span style="color:var(--text-secondary);">${escapeHtml(sideText)}</span>
+        </div>
+      `;
+    })
+    .join('');
+
+  return `
+    <details class="warmup-box">
+      <summary>
+        <span>Warmup Sets (${warmups.length})</span>
+        <span>Tap to expand ▾</span>
+      </summary>
+      <div class="warmup-list">${rows}</div>
+    </details>
+  `;
+}
+
 const ICONS = {
   workout: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 6.5h11M6.5 17.5h11M4 9v6M20 9v6M7 4v16M17 4v16"/></svg>`,
   history: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>`,
@@ -134,6 +180,7 @@ export class AppUI {
     this.pickerDraft = null;
     this.lastTappedKey = null;
     this.lockError = '';
+    this._suppressNextRender = false;
 
     this.$lockScreen = document.getElementById('lock-screen');
     this.$appShell = document.getElementById('app-shell');
@@ -145,7 +192,13 @@ export class AppUI {
     this.$toastRoot = document.getElementById('toast-root');
 
     this._bindGlobalEvents();
-    this.store.subscribe(() => this.render());
+    this.store.subscribe(() => {
+      if (this._suppressNextRender) {
+        this._suppressNextRender = false;
+        return;
+      }
+      this.render();
+    });
     this.render();
   }
 
@@ -171,6 +224,11 @@ export class AppUI {
     document.addEventListener('input', (e) => {
       const target = /** @type {HTMLInputElement | null} */ (e.target);
       if (!target) return;
+      if (target.getAttribute('data-role') === 'session-notes') {
+        this._suppressNextRender = true;
+        this.store.update((s) => updateActiveSessionNotes(s, target.value));
+        return;
+      }
       const draftField = target.getAttribute('data-picker-field');
       const exId = target.getAttribute('data-exercise-id');
       if (draftField && exId && this.pickerDraft) {
@@ -375,6 +433,19 @@ export class AppUI {
 
       case 'test-sheets': {
         this._testSheetsConnection();
+        break;
+      }
+
+      case 'restore-sheets': {
+        this._restoreFromSheets();
+        break;
+      }
+
+      case 'apply-deload': {
+        const exId = el.getAttribute('data-exercise-id');
+        if (!exId) return;
+        this.store.update((s) => applyDeload(s, exId));
+        this.toast('10% deload applied');
         break;
       }
 
@@ -588,6 +659,26 @@ export class AppUI {
       this.auth.getPasscode()
     );
     this.toast(result.message);
+  }
+
+  async _restoreFromSheets() {
+    const state = this.store.getState();
+    this.toast('Restoring from Google Sheets...');
+    const result = await pullHistoryFromSheets(
+      state.settings.sheetsWebhookUrl,
+      this.auth.getPasscode()
+    );
+    if (!result.ok) {
+      this.toast(result.message);
+      return;
+    }
+    let count = 0;
+    this.store.update((s) => {
+      const merged = applyPulledSheetData(s, result.rows);
+      count = merged.importedSessions;
+      return merged.state;
+    });
+    this.toast(`Restored ${count} ${count === 1 ? 'session' : 'sessions'} from Google Sheets`);
   }
 
   _handleFormSubmit(formName, form) {
@@ -843,6 +934,19 @@ export class AppUI {
 
         const plateStrip =
           !isPullup && configured ? renderPlateStrip(ex.currentWeight, state.settings) : '';
+        const needsDeload =
+          !isPullup &&
+          configured &&
+          (ex.failStreak || 0) >= DELOAD_STRIKE_THRESHOLD;
+        const deloadTarget = needsDeload
+          ? computeDeloadWeight(ex.currentWeight, state.settings.barWeightLb, ex.incrementLb)
+          : null;
+        const deloadBanner = needsDeload
+          ? `<div class="deload-bar">
+              <span>${ex.failStreak} misses in a row · Deload to ${escapeHtml(formatWeight(deloadTarget))}</span>
+              <button class="btn btn-secondary btn-sm" data-action="apply-deload" data-exercise-id="${escapeHtml(ex.id)}">Deload</button>
+            </div>`
+          : '';
 
         return `
           <section class="card">
@@ -864,6 +968,7 @@ export class AppUI {
                 ${pillText}
               </button>
             </div>
+            ${deloadBanner}
             ${plateStrip}
             <div class="sets-row">${previewCircles}</div>
           </section>
@@ -934,6 +1039,7 @@ export class AppUI {
         const isFirst = cardIdx === 0;
         const isLast = cardIdx === session.exercises.length - 1;
         const plateStrip = !isPullup ? renderPlateStrip(ex.weight, state.settings) : '';
+        const warmupBox = !isPullup ? renderWarmupBox(ex, state.settings) : '';
 
         return `
           <section class="card">
@@ -959,6 +1065,7 @@ export class AppUI {
               </button>
             </div>
             ${plateStrip}
+            ${warmupBox}
             <div class="sets-row">${circles}</div>
             <div class="exercise-card-footer">
               <div>${footerLeft}</div>
@@ -971,6 +1078,19 @@ export class AppUI {
 
     return `
       ${cards}
+      <section class="card" style="padding:12px 14px;">
+        <label class="field">
+          <span class="field-label">Session Note (optional)</span>
+          <input
+            class="input"
+            type="text"
+            maxlength="280"
+            data-role="session-notes"
+            placeholder="e.g. Left shoulder tight, used belt on set 5"
+            value="${escapeHtml(session.notes || '')}"
+          />
+        </label>
+      </section>
       <div style="display:flex; gap:10px; margin-top:4px;">
         <button class="btn btn-secondary btn-full" data-action="start-manual-timer">
           ${ICONS.timer}
@@ -1038,6 +1158,10 @@ export class AppUI {
           }
         }
 
+        const noteHtml = rec.notes
+          ? `<div class="history-note">${escapeHtml(rec.notes)}</div>`
+          : '';
+
         return `
           <article class="card">
             <div class="history-card-header">
@@ -1048,6 +1172,7 @@ export class AppUI {
               <button class="btn-danger-text" data-action="delete-history" data-record-id="${escapeHtml(rec.id)}">Delete</button>
             </div>
             ${rows}
+            ${noteHtml}
             ${syncFooter}
           </article>
         `;
@@ -1177,10 +1302,11 @@ export class AppUI {
             />
             <span class="field-hint">Logs Date, Time, Exercise, Weight, Sets 1–5, and Next Weight automatically whenever you tap Finish.</span>
           </label>
-          <div style="display:flex; gap:8px;">
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
             <button type="submit" class="btn btn-primary btn-sm" style="flex:1;">Save URL</button>
             <button type="button" class="btn btn-secondary btn-sm" data-action="test-sheets">Test Sync</button>
           </div>
+          <button type="button" class="btn btn-secondary btn-full btn-sm" data-action="restore-sheets">Restore History from Google Sheets</button>
         </form>
       </section>
 
@@ -1558,21 +1684,33 @@ export class AppUI {
             : `<span class="badge badge-neutral">Goal: ${ex.targetReps} reps</span>`;
         } else if (ex.weightDelta > 0) {
           badgeHtml = `<span class="badge badge-success">${escapeHtml(formatWeight(ex.weight))} → ${escapeHtml(formatWeight(ex.nextWeight))} (+${ex.weightDelta} lb)</span>`;
+        } else if (ex.deloadRecommended && ex.deloadWeight !== null) {
+          badgeHtml = `<span class="badge badge-warn">3 misses · Deload to ${escapeHtml(formatWeight(ex.deloadWeight))}</span>`;
         } else {
           badgeHtml = `<span class="badge badge-warn">Repeat ${escapeHtml(formatWeight(ex.weight))} next time</span>`;
         }
+
+        const deloadBtn =
+          ex.deloadRecommended && ex.deloadWeight !== null
+            ? `<button class="btn btn-secondary btn-sm" style="margin-top:6px;" data-action="apply-deload" data-exercise-id="${escapeHtml(ex.exerciseId)}">Apply 10% Deload</button>`
+            : '';
 
         return `
           <div class="history-ex-row">
             <div class="history-ex-left">
               <div class="history-ex-name">${escapeHtml(ex.name)}</div>
               <div style="margin-top:4px;">${badgeHtml}</div>
+              ${deloadBtn}
             </div>
             <div class="mini-circles">${circles}</div>
           </div>
         `;
       })
       .join('');
+
+    const summaryNote = record.notes
+      ? `<div class="history-note">${escapeHtml(record.notes)}</div>`
+      : '';
 
     return `
       <div class="modal-sheet">
@@ -1583,6 +1721,7 @@ export class AppUI {
         <div class="modal-body">
           <div class="field-hint">Weights automatically updated for every completed 5×5 lift.</div>
           ${rows}
+          ${summaryNote}
         </div>
         <div class="modal-footer">
           <button class="btn btn-primary btn-full" data-action="close-modal">Done</button>

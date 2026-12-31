@@ -31,6 +31,7 @@ const HEADERS = [
   'Next Weight (lb)',
   'Weight Delta (lb)',
   'Session ID',
+  'Notes',
 ];
 
 const EXPECTED_PASSCODE_HASH =
@@ -69,8 +70,24 @@ function getOrCreateSheet() {
     sheet.appendRow(HEADERS);
     sheet.getRange(1, 1, 1, HEADERS.length).setFontWeight('bold');
     sheet.setFrozenRows(1);
+  } else if (sheet.getLastColumn() < HEADERS.length) {
+    sheet.getRange(1, HEADERS.length).setValue('Notes').setFontWeight('bold');
   }
   return sheet;
+}
+
+function formatCellDate(val) {
+  if (val instanceof Date) {
+    return Utilities.formatDate(val, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  }
+  return String(val || '');
+}
+
+function formatCellTime(val) {
+  if (val instanceof Date) {
+    return Utilities.formatDate(val, Session.getScriptTimeZone(), 'HH:mm:ss');
+  }
+  return String(val || '');
 }
 
 function jsonResponse(obj) {
@@ -97,11 +114,47 @@ function doPost(e) {
       });
     }
 
+    if (payload.action === 'pull_history') {
+      const lastRow = sheet.getLastRow();
+      if (lastRow <= 1) {
+        return jsonResponse({ ok: true, rows: [] });
+      }
+      const raw = sheet.getRange(2, 1, lastRow - 1, HEADERS.length).getValues();
+      const rows = raw
+        .filter(function (r) {
+          return String(r[3] || '').trim() !== '';
+        })
+        .map(function (r) {
+          return {
+            date: formatCellDate(r[0]),
+            time: formatCellTime(r[1]),
+            durationMin: r[2],
+            exercise: String(r[3] || ''),
+            mode: String(r[4] || ''),
+            weightLb: r[5],
+            targetReps: r[6],
+            set1: r[7],
+            set2: r[8],
+            set3: r[9],
+            set4: r[10],
+            set5: r[11],
+            totalReps: r[12],
+            result: String(r[13] || ''),
+            nextWeightLb: r[14],
+            weightDeltaLb: r[15],
+            sessionId: String(r[16] || ''),
+            notes: String(r[17] || ''),
+          };
+        });
+      return jsonResponse({ ok: true, rows: rows });
+    }
+
     if (payload.action === 'log_session' && Array.isArray(payload.rows)) {
       const sessionId = String(payload.sessionId || '');
+      const sessionIdCol = 17;
       if (sessionId && sheet.getLastRow() > 1) {
         const existingIds = sheet
-          .getRange(2, HEADERS.length, sheet.getLastRow() - 1, 1)
+          .getRange(2, sessionIdCol, sheet.getLastRow() - 1, 1)
           .getValues()
           .flat();
         if (existingIds.includes(sessionId)) {
@@ -128,6 +181,7 @@ function doPost(e) {
           r.nextWeightLb !== undefined ? r.nextWeightLb : '',
           r.weightDeltaLb !== undefined ? r.weightDeltaLb : '',
           r.sessionId || sessionId,
+          r.notes || '',
         ];
       });
 

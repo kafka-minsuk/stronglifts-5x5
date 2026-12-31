@@ -14,3 +14,11 @@ const timerDriver = new RestTimerDriver(store, audio, (info) => {
 });
 
 timerDriver.start();
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch(() => {
+      // Ignore SW registration failures in non-secure LAN HTTP mode
+    });
+  });
+}

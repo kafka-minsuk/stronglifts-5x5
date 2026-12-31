@@ -293,6 +293,9 @@ export class RestTimerDriver {
     this._audio = audio;
     this._onTick = onTick;
     this._intervalId = null;
+    /** @type {WakeLockSentinel | null} */
+    this._wakeLock = null;
+    this._wakeLockPending = false;
     this._boundTick = () => this.tick();
   }
 
@@ -309,12 +312,48 @@ export class RestTimerDriver {
       this._intervalId = null;
     }
     document.removeEventListener('visibilitychange', this._boundTick);
+    this._releaseWakeLock();
+  }
+
+  _acquireWakeLock() {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.wakeLock ||
+      this._wakeLock ||
+      this._wakeLockPending ||
+      document.visibilityState !== 'visible'
+    ) {
+      return;
+    }
+    this._wakeLockPending = true;
+    navigator.wakeLock
+      .request('screen')
+      .then((sentinel) => {
+        this._wakeLock = sentinel;
+        this._wakeLockPending = false;
+        sentinel.addEventListener('release', () => {
+          if (this._wakeLock === sentinel) {
+            this._wakeLock = null;
+          }
+        });
+      })
+      .catch(() => {
+        this._wakeLockPending = false;
+      });
+  }
+
+  _releaseWakeLock() {
+    if (!this._wakeLock) return;
+    const sentinel = this._wakeLock;
+    this._wakeLock = null;
+    sentinel.release().catch(() => {});
   }
 
   tick() {
     const state = this._store.getState();
     const timer = state.restTimer;
     if (!timer) {
+      this._releaseWakeLock();
       this._onTick({ active: false, remainingMs: 0, progress: 0, finished: false });
       return;
     }
@@ -326,6 +365,12 @@ export class RestTimerDriver {
         ? Math.min(1, Math.max(0, 1 - remainingMs / timer.durationMs))
         : 1;
     const finished = remainingMs <= 0;
+
+    if (!finished) {
+      this._acquireWakeLock();
+    } else {
+      this._releaseWakeLock();
+    }
 
     if (finished && !timer.completedAlertSent) {
       this._store.update((s) => markTimerAlerted(s));

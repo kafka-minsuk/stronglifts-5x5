@@ -9,12 +9,17 @@ import {
   updateExercise,
   updateSettings,
   adjustTimer,
+  applyDeload,
+  applyPulledSheetData,
   calculatePlatesPerSide,
+  calculateWarmupSets,
+  computeDeloadWeight,
   hydrateState,
   formatClock,
   moveExercise,
   moveActiveExercise,
   setRecordSyncStatus,
+  updateActiveSessionNotes,
 } from '../public/js/domain.js';
 import { verifyPasscode, sha256Hex, AuthStore } from '../public/js/auth.js';
 import { buildSheetRows } from '../public/js/sheets.js';
@@ -313,4 +318,130 @@ test('calculatePlatesPerSide computes exact plates per side for 20kg bar (44.1 l
   const withMicro = calculatePlatesPerSide(96.6, 44.1, true);
   assert.deepEqual(withMicro.plates, [25, 1.25]);
   assert.equal(withMicro.remainderLb, 0);
+});
+
+test('3-strike deload triggers after 3 consecutive failed sessions and applyDeload snaps to 5lb plate grid', () => {
+  let state = createDefaultState();
+  state = updateExercise(state, 'squat', { currentWeight: 164.1 });
+
+  let lastRecord = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    state = startSession(state, ['squat'], {}, attempt * 100_000);
+    // Log 4 reps on set 1 -> failure
+    state = tapSet(state, 'squat', 0, attempt * 100_000 + 1000).state;
+    state = tapSet(state, 'squat', 0, attempt * 100_000 + 2000).state;
+    const finished = finishSession(state, attempt * 100_000 + 5000);
+    state = finished.state;
+    lastRecord = finished.record;
+  }
+
+  const squatEx = state.exercises.find((e) => e.id === 'squat');
+  assert.equal(squatEx.failStreak, 3);
+  assert.equal(lastRecord.exercises[0].deloadRecommended, true);
+  // 164.1 * 0.9 = 147.69 -> plates 103.59 -> snapped to 105 -> 44.1 + 105 = 149.1 lb
+  assert.equal(computeDeloadWeight(164.1, 44.1, 5), 149.1);
+  assert.equal(lastRecord.exercises[0].deloadWeight, 149.1);
+
+  state = applyDeload(state, 'squat');
+  const deloaded = state.exercises.find((e) => e.id === 'squat');
+  assert.equal(deloaded.currentWeight, 149.1);
+  assert.equal(deloaded.failStreak, 0);
+});
+
+test('calculateWarmupSets produces progressive sets with balanced per-side plates', () => {
+  assert.deepEqual(calculateWarmupSets(44.1, 44.1, 5, false), []);
+
+  const warmups = calculateWarmupSets(144.1, 44.1, 5, false);
+  assert.equal(warmups.length, 3);
+  assert.equal(warmups[0].label, '2×5');
+  assert.equal(warmups[0].weightLb, 44.1);
+  assert.equal(warmups[0].platesCalc.barOnly, true);
+  assert.ok(warmups[1].weightLb > 44.1 && warmups[1].weightLb < warmups[2].weightLb);
+  assert.ok(warmups[2].weightLb < 144.1);
+  assert.equal(warmups[2].platesCalc.remainderLb, 0);
+});
+
+test('session notes persist on finish and export to Google Sheets rows', () => {
+  let state = createDefaultState();
+  state = startSession(state, ['squat'], {}, 10_000);
+  state = updateActiveSessionNotes(state, 'Felt strong, used belt on set 5');
+  for (let i = 0; i < 5; i++) {
+    state = tapSet(state, 'squat', i, 20_000 + i * 1000).state;
+  }
+  const { record } = finishSession(state, 50_000);
+  assert.equal(record.notes, 'Felt strong, used belt on set 5');
+
+  const rows = buildSheetRows(record);
+  assert.equal(rows[0].notes, 'Felt strong, used belt on set 5');
+});
+
+test('applyPulledSheetData restores sessions, custom exercises, and failStreak idempotently', () => {
+  const initial = createDefaultState();
+  const pulledRows = [
+    {
+      date: '2026-12-28',
+      time: '19:00:00',
+      durationMin: 45,
+      exercise: 'Squats',
+      mode: 'Weighted',
+      weightLb: 114.1,
+      targetReps: 5,
+      set1: 5, set2: 5, set3: 5, set4: 5, set5: 5,
+      totalReps: 25,
+      result: 'Success',
+      nextWeightLb: 119.1,
+      weightDeltaLb: 5,
+      sessionId: 'seed-2026-12-28',
+      notes: 'Baseline',
+    },
+    {
+      date: '2026-12-30',
+      time: '18:30:00',
+      durationMin: 40,
+      exercise: 'Squats',
+      mode: 'Weighted',
+      weightLb: 119.1,
+      targetReps: 5,
+      set1: 5, set2: 5, set3: 5, set4: 5, set5: 5,
+      totalReps: 25,
+      result: 'Success',
+      nextWeightLb: 124.1,
+      weightDeltaLb: 5,
+      sessionId: 'sess-dec-30',
+      notes: 'Easy reps',
+    },
+    {
+      date: '2026-12-30',
+      time: '18:30:00',
+      durationMin: 40,
+      exercise: 'Barbell Row',
+      mode: 'Weighted',
+      weightLb: 94.1,
+      targetReps: 5,
+      set1: 5, set2: 5, set3: 4, set4: 4, set5: 3,
+      totalReps: 21,
+      result: 'Failed',
+      nextWeightLb: 94.1,
+      weightDeltaLb: 0,
+      sessionId: 'sess-dec-30',
+      notes: 'Easy reps',
+    },
+  ];
+
+  const first = applyPulledSheetData(initial, pulledRows);
+  assert.equal(first.importedSessions, 2);
+  assert.equal(first.state.history.length, 2);
+  assert.equal(first.state.history[0].id, 'sess-dec-30');
+  assert.equal(first.state.history[0].notes, 'Easy reps');
+  assert.equal(first.state.exercises.find((e) => e.id === 'squat').currentWeight, 124.1);
+
+  const rowEx = first.state.exercises.find((e) => e.name === 'Barbell Row');
+  assert.ok(rowEx);
+  assert.equal(rowEx.currentWeight, 94.1);
+  assert.equal(rowEx.failStreak, 1);
+
+  // Re-running pull is idempotent
+  const second = applyPulledSheetData(first.state, pulledRows);
+  assert.equal(second.state.history.length, 2);
+  assert.equal(second.state.exercises.length, first.state.exercises.length);
 });

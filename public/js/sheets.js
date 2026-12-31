@@ -45,6 +45,7 @@ export function buildSheetRows(record) {
       result: ex.succeeded ? 'Success' : 'Failed',
       nextWeightLb: ex.mode === 'bodyweight_reps' ? '' : ex.nextWeight ?? '',
       weightDeltaLb: ex.mode === 'bodyweight_reps' ? '' : ex.weightDelta ?? 0,
+      notes: record.notes || '',
     };
   });
 }
@@ -137,5 +138,51 @@ export async function testSheetsConnection(webhookUrl, passcode) {
     return { ok: true, message: parsed.message || 'Connected to Google Sheets!' };
   } catch (err) {
     return { ok: false, message: err?.message || 'Could not reach webhook URL.' };
+  }
+}
+
+/**
+ * Pull all workout rows from the Google Sheet for two-way restore.
+ * @param {string} webhookUrl
+ * @param {string} passcode
+ * @returns {Promise<{ ok: boolean, rows: any[], message: string }>}
+ */
+export async function pullHistoryFromSheets(webhookUrl, passcode) {
+  const url = String(webhookUrl || '').trim();
+  if (!url) {
+    return { ok: false, rows: [], message: 'Google Sheets Web App URL not configured.' };
+  }
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'pull_history', passcode }),
+    });
+    const text = await res.text();
+    let parsed = null;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      // Ignore parse error
+    }
+    if (!res.ok || !parsed?.ok || !Array.isArray(parsed.rows)) {
+      return {
+        ok: false,
+        rows: [],
+        message: parsed?.error || `Restore failed (HTTP ${res.status})`,
+      };
+    }
+    return {
+      ok: true,
+      rows: parsed.rows,
+      message: `Restored ${parsed.rows.length} rows from Google Sheets`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      rows: [],
+      message: err?.message || 'Network error while restoring from Google Sheets',
+    };
   }
 }
