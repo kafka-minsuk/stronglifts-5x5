@@ -3,7 +3,7 @@
  * Zero DOM or storage dependencies so every rule is deterministic and testable.
  */
 
-export const STATE_VERSION = 1;
+export const STATE_VERSION = 2;
 export const SETS_PER_EXERCISE = 5;
 export const DEFAULT_REST_SECONDS = 90;
 export const DEFAULT_WEIGHT_INCREMENT_LB = 2.5;
@@ -79,17 +79,32 @@ export const DEFAULT_SHEETS_WEBHOOK_URL =
  */
 
 /**
- * Create the default 5 exercises matching StrongLifts 5x5 + Pull-Ups exception.
- * Initial use requires configuring starting weights and reps/goals.
+ * Create the default 5 exercises matching the user's routine and post-Dec 28 progression.
  * @returns {Exercise[]}
  */
 export function createDefaultExercises() {
   return [
     {
-      id: 'squat',
-      name: 'Squat',
-      mode: 'weighted',
+      id: 'pull-ups',
+      name: 'Pull Ups',
+      mode: 'bodyweight_reps',
       currentWeight: null,
+      incrementLb: 0,
+      targetReps: 4,
+    },
+    {
+      id: 'squat',
+      name: 'Squats',
+      mode: 'weighted',
+      currentWeight: 116.6,
+      incrementLb: DEFAULT_WEIGHT_INCREMENT_LB,
+      targetReps: 5,
+    },
+    {
+      id: 'overhead-press',
+      name: 'Military Press',
+      mode: 'weighted',
+      currentWeight: 66.6,
       incrementLb: DEFAULT_WEIGHT_INCREMENT_LB,
       targetReps: 5,
     },
@@ -97,33 +112,81 @@ export function createDefaultExercises() {
       id: 'bench-press',
       name: 'Bench Press',
       mode: 'weighted',
-      currentWeight: null,
-      incrementLb: DEFAULT_WEIGHT_INCREMENT_LB,
-      targetReps: 5,
-    },
-    {
-      id: 'overhead-press',
-      name: 'Overhead Press',
-      mode: 'weighted',
-      currentWeight: null,
+      currentWeight: 96.6,
       incrementLb: DEFAULT_WEIGHT_INCREMENT_LB,
       targetReps: 5,
     },
     {
       id: 'deadlift',
-      name: 'Deadlift',
+      name: 'Deadlifts',
       mode: 'weighted',
       currentWeight: null,
       incrementLb: DEADLIFT_WEIGHT_INCREMENT_LB,
       targetReps: 5,
     },
+  ];
+}
+
+/**
+ * Initial seeded session from 2026-12-28 (already synced to Google Sheets).
+ * @returns {SessionRecord[]}
+ */
+export function createInitialHistory() {
+  const startedAt = new Date('2026-12-28T18:15:00-05:00').getTime();
+  const finishedAt = new Date('2026-12-28T19:00:00-05:00').getTime();
+  return [
     {
-      id: 'pull-ups',
-      name: 'Pull-Ups',
-      mode: 'bodyweight_reps',
-      currentWeight: null,
-      incrementLb: 0,
-      targetReps: null,
+      id: 'seed-2026-12-28',
+      startedAt,
+      finishedAt,
+      syncStatus: 'synced',
+      syncError: '',
+      exercises: [
+        {
+          exerciseId: 'pull-ups',
+          name: 'Pull Ups',
+          mode: 'bodyweight_reps',
+          weight: null,
+          targetReps: 4,
+          sets: [3, 3, 4, 3, 3],
+          succeeded: false,
+          nextWeight: null,
+          weightDelta: 0,
+        },
+        {
+          exerciseId: 'squat',
+          name: 'Squats',
+          mode: 'weighted',
+          weight: 114.1,
+          targetReps: 5,
+          sets: [5, 5, 5, 5, 5],
+          succeeded: true,
+          nextWeight: 116.6,
+          weightDelta: 2.5,
+        },
+        {
+          exerciseId: 'overhead-press',
+          name: 'Military Press',
+          mode: 'weighted',
+          weight: 64.1,
+          targetReps: 5,
+          sets: [5, 5, 5, 5, 5],
+          succeeded: true,
+          nextWeight: 66.6,
+          weightDelta: 2.5,
+        },
+        {
+          exerciseId: 'bench-press',
+          name: 'Bench Press',
+          mode: 'weighted',
+          weight: 94.1,
+          targetReps: 5,
+          sets: [5, 5, 5, 5, 5],
+          succeeded: true,
+          nextWeight: 96.6,
+          weightDelta: 2.5,
+        },
+      ],
     },
   ];
 }
@@ -138,14 +201,14 @@ export function createDefaultState() {
     exercises,
     activeSession: null,
     restTimer: null,
-    history: [],
+    history: createInitialHistory(),
     settings: {
       restSeconds: DEFAULT_REST_SECONDS,
       soundEnabled: true,
       theme: 'light',
       sheetsWebhookUrl: DEFAULT_SHEETS_WEBHOOK_URL,
     },
-    lastSelectedIds: exercises.map((e) => e.id),
+    lastSelectedIds: ['pull-ups', 'squat', 'overhead-press', 'bench-press'],
   };
 }
 
@@ -236,10 +299,6 @@ export function hydrateState(raw) {
   if (!raw || typeof raw !== 'object') return fallback;
 
   const candidate = /** @type {Record<string, any>} */ (raw);
-  const exercises = Array.isArray(candidate.exercises) && candidate.exercises.length > 0
-    ? candidate.exercises.map(sanitizeExercise)
-    : fallback.exercises;
-
   const settings = {
     restSeconds: clampInt(candidate.settings?.restSeconds, 10, 600, DEFAULT_REST_SECONDS),
     soundEnabled:
@@ -254,12 +313,26 @@ export function hydrateState(raw) {
         : DEFAULT_SHEETS_WEBHOOK_URL,
   };
 
+  // Seamless one-time migration from v1 empty state -> v2 seeded with 2026-12-28 initial session
+  const rawVersion = typeof candidate.version === 'number' ? candidate.version : 1;
+  const rawHistory = Array.isArray(candidate.history) ? candidate.history : [];
+  if (rawVersion < STATE_VERSION && rawHistory.length === 0 && !candidate.activeSession) {
+    return {
+      ...fallback,
+      settings,
+    };
+  }
+
+  const exercises = Array.isArray(candidate.exercises) && candidate.exercises.length > 0
+    ? candidate.exercises.map(sanitizeExercise)
+    : fallback.exercises;
+
   const validIds = new Set(exercises.map((e) => e.id));
   const lastSelectedIds = Array.isArray(candidate.lastSelectedIds)
     ? candidate.lastSelectedIds.filter((id) => typeof id === 'string' && validIds.has(id))
     : exercises.map((e) => e.id);
 
-  const history = Array.isArray(candidate.history) ? candidate.history : [];
+  const history = rawHistory;
   const activeSession = sanitizeActiveSession(candidate.activeSession);
   const restTimer = sanitizeRestTimer(candidate.restTimer);
 

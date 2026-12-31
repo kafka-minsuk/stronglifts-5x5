@@ -1251,7 +1251,7 @@ export class AppUI {
                         class="input input-sm"
                         type="number"
                         inputmode="decimal"
-                        step="0.5"
+                        step="0.1"
                         min="0"
                         placeholder="lb"
                         value="${escapeHtml(entry.weight)}"
@@ -1347,11 +1347,11 @@ export class AppUI {
             <div class="field-row js-weighted-only ${isBodyweight ? 'hidden' : ''}">
               <label class="field">
                 <span class="field-label">Current Weight (lb)</span>
-                <input class="input" type="number" inputmode="decimal" step="0.5" min="0" name="currentWeight" placeholder="e.g. 135" value="${ex.currentWeight !== null ? ex.currentWeight : ''}" />
+                <input class="input" type="number" inputmode="decimal" step="0.1" min="0" name="currentWeight" placeholder="e.g. 135" value="${ex.currentWeight !== null ? ex.currentWeight : ''}" />
               </label>
               <label class="field">
                 <span class="field-label">Auto-Increase (lb)</span>
-                <input class="input" type="number" inputmode="decimal" step="0.5" min="0" name="incrementLb" value="${ex.incrementLb}" />
+                <input class="input" type="number" inputmode="decimal" step="0.1" min="0" name="incrementLb" value="${ex.incrementLb}" />
               </label>
             </div>
             <label class="field">
@@ -1395,11 +1395,11 @@ export class AppUI {
             <div class="field-row js-weighted-only">
               <label class="field">
                 <span class="field-label">Starting Weight (lb)</span>
-                <input class="input" type="number" inputmode="decimal" step="0.5" min="0" name="currentWeight" placeholder="e.g. 95" />
+                <input class="input" type="number" inputmode="decimal" step="0.1" min="0" name="currentWeight" placeholder="e.g. 95" />
               </label>
               <label class="field">
                 <span class="field-label">Auto-Increase (lb)</span>
-                <input class="input" type="number" inputmode="decimal" step="0.5" min="0" name="incrementLb" value="2.5" />
+                <input class="input" type="number" inputmode="decimal" step="0.1" min="0" name="incrementLb" value="2.5" />
               </label>
             </div>
             <label class="field">
@@ -1433,7 +1433,7 @@ export class AppUI {
               !isPullup
                 ? `<label class="field">
                     <span class="field-label">Working Weight (lb)</span>
-                    <input class="input" type="number" inputmode="decimal" step="0.5" min="0" name="weight" required value="${aex.weight ?? 0}" />
+                    <input class="input" type="number" inputmode="decimal" step="0.1" min="0" name="weight" required value="${aex.weight ?? 0}" />
                   </label>`
                 : ''
             }

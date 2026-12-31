@@ -19,40 +19,48 @@ import { verifyPasscode, sha256Hex, AuthStore } from '../public/js/auth.js';
 import { buildSheetRows } from '../public/js/sheets.js';
 import { generateBeepWavDataUrl } from '../public/js/audio.js';
 
-test('default state provides 5 exercises with Deadlift +5lb and Pull-Ups rep-goal mode', () => {
+test('default state provides 5 seeded exercises with Dec 28 progression, Deadlift +5lb, and Pull Ups rep-goal mode', () => {
   const state = createDefaultState();
   assert.equal(state.exercises.length, 5);
   assert.equal(state.settings.restSeconds, 90);
   assert.equal(state.settings.soundEnabled, true);
+  assert.equal(state.history.length, 1);
+  assert.equal(state.history[0].id, 'seed-2026-12-28');
 
   const deadlift = state.exercises.find((e) => e.id === 'deadlift');
+  assert.equal(deadlift.name, 'Deadlifts');
   assert.equal(deadlift.incrementLb, 5);
+  assert.equal(deadlift.currentWeight, null);
 
   const squat = state.exercises.find((e) => e.id === 'squat');
+  assert.equal(squat.name, 'Squats');
   assert.equal(squat.incrementLb, 2.5);
+  assert.equal(squat.currentWeight, 116.6);
 
   const pullups = state.exercises.find((e) => e.id === 'pull-ups');
+  assert.equal(pullups.name, 'Pull Ups');
   assert.equal(pullups.mode, 'bodyweight_reps');
-  assert.equal(pullups.targetReps, null);
+  assert.equal(pullups.targetReps, 4);
 });
 
-test('initial use requires starting weights and Pull-Ups rep goal before starting', () => {
+test('initial use requires starting weights for unconfigured exercises like Deadlifts', () => {
   const state = createDefaultState();
-  assert.throws(() => startSession(state, ['squat']), /starting values/i);
-  assert.throws(() => startSession(state, ['pull-ups']), /starting values/i);
+  assert.throws(() => startSession(state, ['deadlift']), /starting values/i);
 
   const started = startSession(
     state,
-    ['squat', 'pull-ups'],
+    ['squat', 'pull-ups', 'deadlift'],
     {
-      squat: { weight: 135, targetReps: 5 },
-      'pull-ups': { targetReps: 8 },
+      squat: { weight: 116.6, targetReps: 5 },
+      'pull-ups': { targetReps: 4 },
+      deadlift: { weight: 135, targetReps: 5 },
     },
     1000
   );
-  assert.equal(started.activeSession.exercises.length, 2);
-  assert.equal(started.activeSession.exercises[0].weight, 135);
-  assert.equal(started.activeSession.exercises[1].targetReps, 8);
+  assert.equal(started.activeSession.exercises.length, 3);
+  assert.equal(started.activeSession.exercises[0].targetReps, 4);
+  assert.equal(started.activeSession.exercises[1].weight, 116.6);
+  assert.equal(started.activeSession.exercises[2].weight, 135);
   assert.deepEqual(started.activeSession.exercises[0].sets, [null, null, null, null, null]);
 });
 
@@ -143,7 +151,7 @@ test('finishSession logs history and auto-increments +2.5lb standard, +5lb deadl
   const { state: after, record } = finishSession(state, 90_000);
   assert.equal(after.activeSession, null);
   assert.equal(after.restTimer, null);
-  assert.equal(after.history.length, 1);
+  assert.equal(after.history.length, 2);
   assert.equal(record.exercises.length, 4);
 
   const squatCatalog = after.exercises.find((e) => e.id === 'squat');
@@ -223,17 +231,17 @@ test('buildSheetRows formats workout date, time, sets, and progression accuratel
   assert.equal(rows.length, 2);
   assert.match(rows[0].date, /^\d{4}-\d{2}-\d{2}$/);
   assert.match(rows[0].time, /^\d{2}:\d{2}:\d{2}$/);
-  assert.equal(rows[0].exercise, 'Deadlift');
-  assert.equal(rows[0].weightLb, 225);
-  assert.equal(rows[0].nextWeightLb, 230);
-  assert.equal(rows[0].weightDeltaLb, 5);
-  assert.equal(rows[0].result, 'Success');
-  assert.equal(rows[0].totalReps, 25);
+  assert.equal(rows[0].exercise, 'Pull Ups');
+  assert.equal(rows[0].mode, 'Rep Goal');
+  assert.equal(rows[0].targetReps, 8);
+  assert.equal(rows[0].totalReps, 40);
 
-  assert.equal(rows[1].exercise, 'Pull-Ups');
-  assert.equal(rows[1].mode, 'Rep Goal');
-  assert.equal(rows[1].targetReps, 8);
-  assert.equal(rows[1].totalReps, 40);
+  assert.equal(rows[1].exercise, 'Deadlifts');
+  assert.equal(rows[1].weightLb, 225);
+  assert.equal(rows[1].nextWeightLb, 230);
+  assert.equal(rows[1].weightDeltaLb, 5);
+  assert.equal(rows[1].result, 'Success');
+  assert.equal(rows[1].totalReps, 25);
 
   const synced = setRecordSyncStatus(after, record.id, 'synced', '');
   assert.equal(synced.history[0].syncStatus, 'synced');
@@ -241,15 +249,15 @@ test('buildSheetRows formats workout date, time, sets, and progression accuratel
 
 test('moveExercise and moveActiveExercise reorder exercises cleanly and preserve sets', () => {
   let state = createDefaultState();
-  // Default order: squat, bench-press, overhead-press, deadlift, pull-ups
+  // Default order: pull-ups, squat, overhead-press, bench-press, deadlift
   state = moveExercise(state, 'deadlift', -1);
   assert.deepEqual(
     state.exercises.map((e) => e.id),
-    ['squat', 'bench-press', 'deadlift', 'overhead-press', 'pull-ups']
+    ['pull-ups', 'squat', 'overhead-press', 'deadlift', 'bench-press']
   );
 
   // Moving top item up is a no-op
-  const unchanged = moveExercise(state, 'squat', -1);
+  const unchanged = moveExercise(state, 'pull-ups', -1);
   assert.equal(unchanged, state);
 
   // Start session and log a set on Squat, then move Deadlift above Squat mid-workout
