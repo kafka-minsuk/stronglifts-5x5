@@ -776,6 +776,66 @@ export function deleteExercise(state, exerciseId) {
 }
 
 /**
+ * Move an exercise up (-1) or down (+1) in the catalog order.
+ * Keeps lastSelectedIds ordered consistently with the catalog.
+ * @param {AppState} state
+ * @param {string} exerciseId
+ * @param {-1 | 1} direction
+ * @returns {AppState}
+ */
+export function moveExercise(state, exerciseId, direction) {
+  const idx = state.exercises.findIndex((e) => e.id === exerciseId);
+  if (idx === -1) return state;
+  const targetIdx = idx + direction;
+  if (targetIdx < 0 || targetIdx >= state.exercises.length) return state;
+
+  const nextExercises = [...state.exercises];
+  [nextExercises[idx], nextExercises[targetIdx]] = [
+    nextExercises[targetIdx],
+    nextExercises[idx],
+  ];
+
+  const selectedSet = new Set(state.lastSelectedIds);
+  const nextSelectedIds = nextExercises
+    .map((e) => e.id)
+    .filter((id) => selectedSet.has(id));
+
+  return {
+    ...state,
+    exercises: nextExercises,
+    lastSelectedIds: nextSelectedIds,
+  };
+}
+
+/**
+ * Move an exercise up (-1) or down (+1) inside the currently active session.
+ * Preserves all logged sets and weights.
+ * @param {AppState} state
+ * @param {string} exerciseId
+ * @param {-1 | 1} direction
+ * @returns {AppState}
+ */
+export function moveActiveExercise(state, exerciseId, direction) {
+  if (!state.activeSession) return state;
+  const list = state.activeSession.exercises;
+  const idx = list.findIndex((e) => e.exerciseId === exerciseId);
+  if (idx === -1) return state;
+  const targetIdx = idx + direction;
+  if (targetIdx < 0 || targetIdx >= list.length) return state;
+
+  const nextList = [...list];
+  [nextList[idx], nextList[targetIdx]] = [nextList[targetIdx], nextList[idx]];
+
+  return {
+    ...state,
+    activeSession: {
+      ...state.activeSession,
+      exercises: nextList,
+    },
+  };
+}
+
+/**
  * Update global settings (restSeconds, soundEnabled, theme).
  * @param {AppState} state
  * @param {Partial<Settings>} patch

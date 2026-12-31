@@ -11,10 +11,13 @@ import {
   adjustTimer,
   hydrateState,
   formatClock,
+  moveExercise,
+  moveActiveExercise,
   setRecordSyncStatus,
 } from '../public/js/domain.js';
 import { verifyPasscode, sha256Hex, AuthStore } from '../public/js/auth.js';
 import { buildSheetRows } from '../public/js/sheets.js';
+import { generateBeepWavDataUrl } from '../public/js/audio.js';
 
 test('default state provides 5 exercises with Deadlift +5lb and Pull-Ups rep-goal mode', () => {
   const state = createDefaultState();
@@ -234,4 +237,43 @@ test('buildSheetRows formats workout date, time, sets, and progression accuratel
 
   const synced = setRecordSyncStatus(after, record.id, 'synced', '');
   assert.equal(synced.history[0].syncStatus, 'synced');
+});
+
+test('moveExercise and moveActiveExercise reorder exercises cleanly and preserve sets', () => {
+  let state = createDefaultState();
+  // Default order: squat, bench-press, overhead-press, deadlift, pull-ups
+  state = moveExercise(state, 'deadlift', -1);
+  assert.deepEqual(
+    state.exercises.map((e) => e.id),
+    ['squat', 'bench-press', 'deadlift', 'overhead-press', 'pull-ups']
+  );
+
+  // Moving top item up is a no-op
+  const unchanged = moveExercise(state, 'squat', -1);
+  assert.equal(unchanged, state);
+
+  // Start session and log a set on Squat, then move Deadlift above Squat mid-workout
+  state = startSession(
+    state,
+    ['squat', 'deadlift'],
+    { squat: { weight: 135, targetReps: 5 }, deadlift: { weight: 225, targetReps: 5 } },
+    1000
+  );
+  state = tapSet(state, 'squat', 0, 2000).state;
+  state = moveActiveExercise(state, 'deadlift', -1);
+
+  assert.deepEqual(
+    state.activeSession.exercises.map((e) => e.exerciseId),
+    ['deadlift', 'squat']
+  );
+  assert.equal(state.activeSession.exercises[1].sets[0], 5);
+});
+
+test('generateBeepWavDataUrl builds a valid PCM RIFF/WAVE data URL', () => {
+  const url = generateBeepWavDataUrl();
+  assert.ok(url.startsWith('data:audio/wav;base64,'));
+  const raw = Buffer.from(url.slice('data:audio/wav;base64,'.length), 'base64');
+  assert.equal(raw.toString('ascii', 0, 4), 'RIFF');
+  assert.equal(raw.toString('ascii', 8, 12), 'WAVE');
+  assert.ok(raw.length > 10000);
 });

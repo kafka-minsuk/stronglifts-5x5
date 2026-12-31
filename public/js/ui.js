@@ -10,6 +10,8 @@ import {
   formatWeight,
   isExerciseConfigured,
   isExerciseSucceeded,
+  moveActiveExercise,
+  moveExercise,
   setRecordSyncStatus,
   startManualTimer,
   startSession,
@@ -115,10 +117,11 @@ export class AppUI {
         return;
       }
 
-      // Synchronously unlock iOS Safari Web Audio on every user interaction
-      this.audio.unlock();
-
       const action = btn.getAttribute('data-action');
+      // Synchronously unlock iOS Safari audio on taps (skip redundant unlock right before Test Beep)
+      if (action !== 'setting-test-beep') {
+        this.audio.unlock();
+      }
       this._handleAction(action, btn);
     });
 
@@ -285,6 +288,22 @@ export class AppUI {
         } catch (err) {
           this.toast(err.message);
         }
+        break;
+      }
+
+      case 'move-exercise': {
+        const exId = el.getAttribute('data-exercise-id');
+        const dir = Number(el.getAttribute('data-dir'));
+        if (!exId || (dir !== -1 && dir !== 1)) return;
+        this.store.update((s) => moveExercise(s, exId, dir));
+        break;
+      }
+
+      case 'move-active-exercise': {
+        const exId = el.getAttribute('data-exercise-id');
+        const dir = Number(el.getAttribute('data-dir'));
+        if (!exId || (dir !== -1 && dir !== 1)) return;
+        this.store.update((s) => moveActiveExercise(s, exId, dir));
         break;
       }
 
@@ -743,9 +762,11 @@ export class AppUI {
       : '';
 
     const cards = state.exercises
-      .map((ex) => {
+      .map((ex, idx) => {
         const configured = isExerciseConfigured(ex);
         const isPullup = ex.mode === 'bodyweight_reps';
+        const isFirst = idx === 0;
+        const isLast = idx === state.exercises.length - 1;
         const pillText = !configured
           ? 'Set up'
           : isPullup
@@ -771,6 +792,10 @@ export class AppUI {
                   <button class="icon-btn" data-action="open-edit-exercise" data-exercise-id="${escapeHtml(ex.id)}" aria-label="Edit ${escapeHtml(ex.name)}">
                     ${ICONS.edit}
                   </button>
+                  <span class="reorder-group">
+                    <button class="reorder-btn" data-action="move-exercise" data-exercise-id="${escapeHtml(ex.id)}" data-dir="-1" ${isFirst ? 'disabled' : ''} aria-label="Move ${escapeHtml(ex.name)} up">↑</button>
+                    <button class="reorder-btn" data-action="move-exercise" data-exercise-id="${escapeHtml(ex.id)}" data-dir="1" ${isLast ? 'disabled' : ''} aria-label="Move ${escapeHtml(ex.name)} down">↓</button>
+                  </span>
                 </div>
                 <div class="exercise-meta">${escapeHtml(metaText)}</div>
               </div>
@@ -844,6 +869,9 @@ export class AppUI {
         const footerRight =
           cardIdx === 0 ? `<span>Tap ${ex.targetReps} · Tap again to lower</span>` : '';
 
+        const isFirst = cardIdx === 0;
+        const isLast = cardIdx === session.exercises.length - 1;
+
         return `
           <section class="card">
             <div class="exercise-card-header">
@@ -853,6 +881,14 @@ export class AppUI {
                   <button class="icon-btn" data-action="open-edit-exercise" data-exercise-id="${escapeHtml(ex.exerciseId)}" aria-label="Rename or edit ${escapeHtml(ex.name)}">
                     ${ICONS.edit}
                   </button>
+                  ${
+                    session.exercises.length > 1
+                      ? `<span class="reorder-group">
+                          <button class="reorder-btn" data-action="move-active-exercise" data-exercise-id="${escapeHtml(ex.exerciseId)}" data-dir="-1" ${isFirst ? 'disabled' : ''} aria-label="Move ${escapeHtml(ex.name)} up">↑</button>
+                          <button class="reorder-btn" data-action="move-active-exercise" data-exercise-id="${escapeHtml(ex.exerciseId)}" data-dir="1" ${isLast ? 'disabled' : ''} aria-label="Move ${escapeHtml(ex.name)} down">↓</button>
+                        </span>`
+                      : ''
+                  }
                 </div>
               </div>
               <button class="weight-pill" data-action="open-quick-target" data-exercise-id="${escapeHtml(ex.exerciseId)}" title="Tap to adjust">
@@ -960,7 +996,9 @@ export class AppUI {
     const presets = [60, 90, 120, 180];
 
     const exerciseRows = state.exercises
-      .map((ex) => {
+      .map((ex, idx) => {
+        const isFirst = idx === 0;
+        const isLast = idx === state.exercises.length - 1;
         const summary =
           ex.mode === 'bodyweight_reps'
             ? `Rep Goal · ${ex.targetReps !== null ? `5×${ex.targetReps}` : 'Not set'}`
@@ -971,7 +1009,13 @@ export class AppUI {
               <div style="font-weight:700;">${escapeHtml(ex.name)}</div>
               <div class="field-hint">${escapeHtml(summary)}</div>
             </div>
-            <button class="btn btn-secondary btn-sm" data-action="open-edit-exercise" data-exercise-id="${escapeHtml(ex.id)}">Edit</button>
+            <div style="display:flex; align-items:center; gap:6px;">
+              <span class="reorder-group">
+                <button class="reorder-btn" data-action="move-exercise" data-exercise-id="${escapeHtml(ex.id)}" data-dir="-1" ${isFirst ? 'disabled' : ''} aria-label="Move ${escapeHtml(ex.name)} up">↑</button>
+                <button class="reorder-btn" data-action="move-exercise" data-exercise-id="${escapeHtml(ex.id)}" data-dir="1" ${isLast ? 'disabled' : ''} aria-label="Move ${escapeHtml(ex.name)} down">↓</button>
+              </span>
+              <button class="btn btn-secondary btn-sm" data-action="open-edit-exercise" data-exercise-id="${escapeHtml(ex.id)}">Edit</button>
+            </div>
           </div>
         `;
       })
@@ -1004,7 +1048,7 @@ export class AppUI {
         <div class="setting-row" style="margin-top:8px;">
           <div>
             <div style="font-weight:700;">Start Beep at 0:00</div>
-            <div class="field-hint">Make sure iPhone mute switch is off</div>
+            <div class="field-hint">3-tone gym beep (uses iPhone media audio)</div>
           </div>
           <button
             type="button"
