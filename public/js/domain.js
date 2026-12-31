@@ -8,6 +8,8 @@ export const SETS_PER_EXERCISE = 5;
 export const DEFAULT_REST_SECONDS = 90;
 export const DEFAULT_WEIGHT_INCREMENT_LB = 2.5;
 export const DEADLIFT_WEIGHT_INCREMENT_LB = 5;
+export const DEFAULT_BAR_WEIGHT_LB = 44.1;
+export const STANDARD_PLATES_LB = [45, 25, 10, 5, 2.5, 1.25];
 export const DEFAULT_SHEETS_WEBHOOK_URL =
   'https://script.google.com/macros/s/AKfycbzGDr7oy6GkCs6maY1xYu2qMCwKfT060LvV3VbAePWsUqEpw_O2HgraHwLx9wtcokcX/exec';
 
@@ -67,6 +69,8 @@ export const DEFAULT_SHEETS_WEBHOOK_URL =
  * @property {boolean} soundEnabled
  * @property {'light' | 'dark'} theme
  * @property {string} sheetsWebhookUrl
+ * @property {number} barWeightLb
+ * @property {boolean} hasMicroPlates
  *
  * @typedef {Object} AppState
  * @property {number} version
@@ -218,6 +222,8 @@ export function createDefaultState() {
       soundEnabled: true,
       theme: 'light',
       sheetsWebhookUrl: DEFAULT_SHEETS_WEBHOOK_URL,
+      barWeightLb: DEFAULT_BAR_WEIGHT_LB,
+      hasMicroPlates: true,
     },
     lastSelectedIds: ['pull-ups', 'squat', 'overhead-press', 'bench-press', 'deadlift'],
   };
@@ -322,6 +328,16 @@ export function hydrateState(raw) {
       candidate.settings.sheetsWebhookUrl.trim() !== ''
         ? candidate.settings.sheetsWebhookUrl.trim()
         : DEFAULT_SHEETS_WEBHOOK_URL,
+    barWeightLb:
+      typeof candidate.settings?.barWeightLb === 'number' &&
+      Number.isFinite(candidate.settings.barWeightLb) &&
+      candidate.settings.barWeightLb >= 0
+        ? roundWeight(candidate.settings.barWeightLb)
+        : DEFAULT_BAR_WEIGHT_LB,
+    hasMicroPlates:
+      typeof candidate.settings?.hasMicroPlates === 'boolean'
+        ? candidate.settings.hasMicroPlates
+        : true,
   };
 
   // Seamless one-time migration from earlier unedited seed states -> v3 (includes Dec 28 Deadlifts)
@@ -948,7 +964,57 @@ export function updateSettings(state, patch) {
         patch.sheetsWebhookUrl !== undefined
           ? String(patch.sheetsWebhookUrl).trim()
           : state.settings.sheetsWebhookUrl,
+      barWeightLb:
+        patch.barWeightLb !== undefined &&
+        Number.isFinite(Number(patch.barWeightLb)) &&
+        Number(patch.barWeightLb) >= 0
+          ? roundWeight(Number(patch.barWeightLb))
+          : state.settings.barWeightLb,
+      hasMicroPlates:
+        patch.hasMicroPlates !== undefined
+          ? Boolean(patch.hasMicroPlates)
+          : state.settings.hasMicroPlates,
     },
+  };
+}
+
+/**
+ * Calculate the exact lb plates needed on EACH side of the barbell.
+ * @param {number | null} totalWeightLb
+ * @param {number} [barWeightLb]
+ * @param {boolean} [hasMicroPlates]
+ * @returns {null | { barOnly: boolean, perSideLb: number, plates: number[], remainderLb: number }}
+ */
+export function calculatePlatesPerSide(
+  totalWeightLb,
+  barWeightLb = DEFAULT_BAR_WEIGHT_LB,
+  hasMicroPlates = true
+) {
+  if (totalWeightLb === null || !Number.isFinite(totalWeightLb)) return null;
+  const loadable = roundWeight(totalWeightLb - barWeightLb);
+  if (loadable <= 0.05) {
+    return { barOnly: true, perSideLb: 0, plates: [], remainderLb: 0 };
+  }
+
+  const perSideLb = Math.round((loadable / 2) * 100) / 100;
+  const available = hasMicroPlates
+    ? STANDARD_PLATES_LB
+    : STANDARD_PLATES_LB.filter((p) => p >= 2.5);
+
+  const plates = [];
+  let remaining = perSideLb;
+  for (const plate of available) {
+    while (remaining + 0.001 >= plate) {
+      plates.push(plate);
+      remaining = Math.round((remaining - plate) * 100) / 100;
+    }
+  }
+
+  return {
+    barOnly: false,
+    perSideLb,
+    plates,
+    remainderLb: remaining > 0.05 ? remaining : 0,
   };
 }
 

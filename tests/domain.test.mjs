@@ -9,6 +9,7 @@ import {
   updateExercise,
   updateSettings,
   adjustTimer,
+  calculatePlatesPerSide,
   hydrateState,
   formatClock,
   moveExercise,
@@ -286,4 +287,30 @@ test('generateBeepWavDataUrl builds a valid PCM RIFF/WAVE data URL', () => {
   assert.equal(raw.toString('ascii', 0, 4), 'RIFF');
   assert.equal(raw.toString('ascii', 8, 12), 'WAVE');
   assert.ok(raw.length > 10000);
+});
+
+test('calculatePlatesPerSide computes exact plates per side for 20kg bar (44.1 lb)', () => {
+  const squat = calculatePlatesPerSide(116.6, 44.1, true);
+  assert.equal(squat.perSideLb, 36.25);
+  assert.deepEqual(squat.plates, [25, 10, 1.25]);
+  assert.equal(squat.remainderLb, 0);
+
+  const press = calculatePlatesPerSide(66.6, 44.1, true);
+  assert.equal(press.perSideLb, 11.25);
+  assert.deepEqual(press.plates, [10, 1.25]);
+
+  const bench = calculatePlatesPerSide(96.6, 44.1, true);
+  assert.equal(bench.perSideLb, 26.25);
+  assert.deepEqual(bench.plates, [25, 1.25]);
+
+  const deadlift = calculatePlatesPerSide(99.1, 44.1, true);
+  assert.equal(deadlift.perSideLb, 27.5);
+  assert.deepEqual(deadlift.plates, [25, 2.5]);
+
+  const barOnly = calculatePlatesPerSide(44.1, 44.1, true);
+  assert.equal(barOnly.barOnly, true);
+
+  const noMicro = calculatePlatesPerSide(96.6, 44.1, false);
+  assert.deepEqual(noMicro.plates, [25]);
+  assert.equal(noMicro.remainderLb, 1.25);
 });

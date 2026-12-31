@@ -1,6 +1,7 @@
 import {
   addExercise,
   adjustTimer,
+  calculatePlatesPerSide,
   cancelSession,
   deleteExercise,
   deleteHistoryRecord,
@@ -61,6 +62,48 @@ function getCircleClass(reps, targetReps) {
   if (reps >= targetReps) return 'success';
   if (reps > 0) return 'partial';
   return 'zero';
+}
+
+function getPlateChipClass(plate) {
+  if (plate === 45) return 'plate-45';
+  if (plate === 25) return 'plate-25';
+  if (plate === 10) return 'plate-10';
+  if (plate === 5) return 'plate-5';
+  return 'plate-micro';
+}
+
+function renderPlateStrip(weightLb, settings) {
+  const calc = calculatePlatesPerSide(weightLb, settings.barWeightLb, settings.hasMicroPlates);
+  if (!calc) return '';
+  const barLabel = Math.abs(settings.barWeightLb - 44.1) < 0.05 ? '20kg bar' : `${settings.barWeightLb}lb bar`;
+
+  if (calc.barOnly) {
+    return `
+      <div class="plate-strip">
+        <span class="plate-strip-label">${escapeHtml(barLabel)} only</span>
+        <span class="plate-chips"><span class="plate-chip">0 lb / side</span></span>
+      </div>
+    `;
+  }
+
+  const perSideFormatted = Number.isInteger(calc.perSideLb)
+    ? String(calc.perSideLb)
+    : calc.perSideLb.toFixed(2).replace(/0$/, '');
+
+  const chips = calc.plates
+    .map((p) => `<span class="plate-chip ${getPlateChipClass(p)}">${p}</span>`)
+    .join('');
+
+  const rem = calc.remainderLb
+    ? `<span class="plate-chip plate-micro">+${calc.remainderLb}</span>`
+    : '';
+
+  return `
+    <div class="plate-strip">
+      <span class="plate-strip-label">${escapeHtml(barLabel)} · Each side: <strong>${perSideFormatted} lb</strong></span>
+      <span class="plate-chips">${chips}${rem}</span>
+    </div>
+  `;
 }
 
 const ICONS = {
@@ -409,6 +452,21 @@ export class AppUI {
         if (theme === 'light' || theme === 'dark') {
           this.store.update((s) => updateSettings(s, { theme }));
         }
+        break;
+      }
+
+      case 'setting-bar-weight': {
+        const barWeightLb = Number(el.getAttribute('data-bar'));
+        if (Number.isFinite(barWeightLb)) {
+          this.store.update((s) => updateSettings(s, { barWeightLb }));
+        }
+        break;
+      }
+
+      case 'setting-toggle-micro': {
+        this.store.update((s) =>
+          updateSettings(s, { hasMicroPlates: !s.settings.hasMicroPlates })
+        );
         break;
       }
 
@@ -783,6 +841,9 @@ export class AppUI {
           () => `<div class="set-circle preview" aria-hidden="true">${previewLabel}</div>`
         ).join('');
 
+        const plateStrip =
+          !isPullup && configured ? renderPlateStrip(ex.currentWeight, state.settings) : '';
+
         return `
           <section class="card">
             <div class="exercise-card-header">
@@ -803,6 +864,7 @@ export class AppUI {
                 ${pillText}
               </button>
             </div>
+            ${plateStrip}
             <div class="sets-row">${previewCircles}</div>
           </section>
         `;
@@ -871,6 +933,7 @@ export class AppUI {
 
         const isFirst = cardIdx === 0;
         const isLast = cardIdx === session.exercises.length - 1;
+        const plateStrip = !isPullup ? renderPlateStrip(ex.weight, state.settings) : '';
 
         return `
           <section class="card">
@@ -895,6 +958,7 @@ export class AppUI {
                 ${pillLabel}
               </button>
             </div>
+            ${plateStrip}
             <div class="sets-row">${circles}</div>
             <div class="exercise-card-footer">
               <div>${footerLeft}</div>
@@ -1061,6 +1125,33 @@ export class AppUI {
         <div class="setting-row">
           <div style="font-weight:600; color:var(--text-secondary);">Verify speaker volume</div>
           <button class="btn btn-secondary btn-sm" data-action="setting-test-beep">Test Beep</button>
+        </div>
+      </section>
+
+      <div class="section-title">Plate Calculator</div>
+      <section class="card">
+        <div class="setting-row">
+          <div>
+            <div style="font-weight:700;">Barbell Weight</div>
+            <div class="field-hint">Subtracted before dividing per side</div>
+          </div>
+          <div class="segmented">
+            <button class="segmented-btn ${Math.abs(state.settings.barWeightLb - 44.1) < 0.05 ? 'active' : ''}" data-action="setting-bar-weight" data-bar="44.1">20 kg</button>
+            <button class="segmented-btn ${Math.abs(state.settings.barWeightLb - 45) < 0.05 ? 'active' : ''}" data-action="setting-bar-weight" data-bar="45">45 lb</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div style="font-weight:700;">1.25 lb Micro-Plates</div>
+            <div class="field-hint">Include 1.25 lb plates in breakdown</div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked="${state.settings.hasMicroPlates}"
+            class="switch ${state.settings.hasMicroPlates ? 'on' : ''}"
+            data-action="setting-toggle-micro"
+          ></button>
         </div>
       </section>
 
