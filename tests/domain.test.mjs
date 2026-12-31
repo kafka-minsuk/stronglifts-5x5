@@ -36,8 +36,8 @@ test('default state provides 5 seeded exercises with Dec 28 progression, Deadlif
 
   const squat = state.exercises.find((e) => e.id === 'squat');
   assert.equal(squat.name, 'Squats');
-  assert.equal(squat.incrementLb, 2.5);
-  assert.equal(squat.currentWeight, 116.6);
+  assert.equal(squat.incrementLb, 5);
+  assert.equal(squat.currentWeight, 119.1);
 
   const pullups = state.exercises.find((e) => e.id === 'pull-ups');
   assert.equal(pullups.name, 'Pull Ups');
@@ -162,7 +162,7 @@ test('finishSession logs history and auto-increments +2.5lb standard, +5lb deadl
   const deadliftCatalog = after.exercises.find((e) => e.id === 'deadlift');
   const pullupCatalog = after.exercises.find((e) => e.id === 'pull-ups');
 
-  assert.equal(squatCatalog.currentWeight, 137.5);
+  assert.equal(squatCatalog.currentWeight, 140);
   assert.equal(benchCatalog.currentWeight, 155);
   assert.equal(deadliftCatalog.currentWeight, 230);
   assert.equal(pullupCatalog.currentWeight, null);
@@ -290,27 +290,27 @@ test('generateBeepWavDataUrl builds a valid PCM RIFF/WAVE data URL', () => {
 });
 
 test('calculatePlatesPerSide computes exact plates per side for 20kg bar (44.1 lb)', () => {
-  const squat = calculatePlatesPerSide(116.6, 44.1, true);
-  assert.equal(squat.perSideLb, 36.25);
-  assert.deepEqual(squat.plates, [25, 10, 1.25]);
+  const squat = calculatePlatesPerSide(119.1, 44.1, false);
+  assert.equal(squat.perSideLb, 37.5);
+  assert.deepEqual(squat.plates, [25, 10, 2.5]);
   assert.equal(squat.remainderLb, 0);
 
-  const press = calculatePlatesPerSide(66.6, 44.1, true);
-  assert.equal(press.perSideLb, 11.25);
-  assert.deepEqual(press.plates, [10, 1.25]);
+  const press = calculatePlatesPerSide(69.1, 44.1, false);
+  assert.equal(press.perSideLb, 12.5);
+  assert.deepEqual(press.plates, [10, 2.5]);
 
-  const bench = calculatePlatesPerSide(96.6, 44.1, true);
-  assert.equal(bench.perSideLb, 26.25);
-  assert.deepEqual(bench.plates, [25, 1.25]);
+  const bench = calculatePlatesPerSide(99.1, 44.1, false);
+  assert.equal(bench.perSideLb, 27.5);
+  assert.deepEqual(bench.plates, [25, 2.5]);
 
-  const deadlift = calculatePlatesPerSide(99.1, 44.1, true);
+  const deadlift = calculatePlatesPerSide(99.1, 44.1, false);
   assert.equal(deadlift.perSideLb, 27.5);
   assert.deepEqual(deadlift.plates, [25, 2.5]);
 
-  const barOnly = calculatePlatesPerSide(44.1, 44.1, true);
+  const barOnly = calculatePlatesPerSide(44.1, 44.1, false);
   assert.equal(barOnly.barOnly, true);
 
-  const noMicro = calculatePlatesPerSide(96.6, 44.1, false);
-  assert.deepEqual(noMicro.plates, [25]);
-  assert.equal(noMicro.remainderLb, 1.25);
+  const withMicro = calculatePlatesPerSide(96.6, 44.1, true);
+  assert.deepEqual(withMicro.plates, [25, 1.25]);
+  assert.equal(withMicro.remainderLb, 0);
 });

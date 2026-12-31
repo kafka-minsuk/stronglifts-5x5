@@ -629,7 +629,7 @@ export class AppUI {
         name,
         mode,
         currentWeight: mode === 'weighted' && weightStr !== '' ? Number(weightStr) : null,
-        incrementLb: mode === 'weighted' && incStr !== '' ? Number(incStr) : mode === 'weighted' ? 2.5 : 0,
+        incrementLb: mode === 'weighted' && incStr !== '' ? Number(incStr) : mode === 'weighted' ? 5 : 0,
         targetReps: repsStr !== '' ? Number(repsStr) : null,
       };
 
@@ -652,7 +652,7 @@ export class AppUI {
             name,
             mode,
             currentWeight: mode === 'weighted' && weightStr !== '' ? Number(weightStr) : null,
-            incrementLb: mode === 'weighted' && incStr !== '' ? Number(incStr) : 2.5,
+            incrementLb: mode === 'weighted' && incStr !== '' ? Number(incStr) : 5,
             targetReps: repsStr !== '' ? Number(repsStr) : mode === 'weighted' ? 5 : null,
           })
         );
@@ -1490,7 +1490,7 @@ export class AppUI {
               </label>
               <label class="field">
                 <span class="field-label">Auto-Increase (lb)</span>
-                <input class="input" type="number" inputmode="decimal" step="0.1" min="0" name="incrementLb" value="2.5" />
+                <input class="input" type="number" inputmode="decimal" step="0.1" min="0" name="incrementLb" value="5" />
               </label>
             </div>
             <label class="field">

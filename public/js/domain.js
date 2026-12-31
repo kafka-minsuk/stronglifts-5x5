@@ -3,10 +3,10 @@
  * Zero DOM or storage dependencies so every rule is deterministic and testable.
  */
 
-export const STATE_VERSION = 3;
+export const STATE_VERSION = 4;
 export const SETS_PER_EXERCISE = 5;
 export const DEFAULT_REST_SECONDS = 90;
-export const DEFAULT_WEIGHT_INCREMENT_LB = 2.5;
+export const DEFAULT_WEIGHT_INCREMENT_LB = 5;
 export const DEADLIFT_WEIGHT_INCREMENT_LB = 5;
 export const DEFAULT_BAR_WEIGHT_LB = 44.1;
 export const STANDARD_PLATES_LB = [45, 25, 10, 5, 2.5, 1.25];
@@ -100,7 +100,7 @@ export function createDefaultExercises() {
       id: 'squat',
       name: 'Squats',
       mode: 'weighted',
-      currentWeight: 116.6,
+      currentWeight: 119.1,
       incrementLb: DEFAULT_WEIGHT_INCREMENT_LB,
       targetReps: 5,
     },
@@ -108,7 +108,7 @@ export function createDefaultExercises() {
       id: 'overhead-press',
       name: 'Military Press',
       mode: 'weighted',
-      currentWeight: 66.6,
+      currentWeight: 69.1,
       incrementLb: DEFAULT_WEIGHT_INCREMENT_LB,
       targetReps: 5,
     },
@@ -116,7 +116,7 @@ export function createDefaultExercises() {
       id: 'bench-press',
       name: 'Bench Press',
       mode: 'weighted',
-      currentWeight: 96.6,
+      currentWeight: 99.1,
       incrementLb: DEFAULT_WEIGHT_INCREMENT_LB,
       targetReps: 5,
     },
@@ -165,8 +165,8 @@ export function createInitialHistory() {
           targetReps: 5,
           sets: [5, 5, 5, 5, 5],
           succeeded: true,
-          nextWeight: 116.6,
-          weightDelta: 2.5,
+          nextWeight: 119.1,
+          weightDelta: 5,
         },
         {
           exerciseId: 'overhead-press',
@@ -176,8 +176,8 @@ export function createInitialHistory() {
           targetReps: 5,
           sets: [5, 5, 5, 5, 5],
           succeeded: true,
-          nextWeight: 66.6,
-          weightDelta: 2.5,
+          nextWeight: 69.1,
+          weightDelta: 5,
         },
         {
           exerciseId: 'bench-press',
@@ -187,8 +187,8 @@ export function createInitialHistory() {
           targetReps: 5,
           sets: [5, 5, 5, 5, 5],
           succeeded: true,
-          nextWeight: 96.6,
-          weightDelta: 2.5,
+          nextWeight: 99.1,
+          weightDelta: 5,
         },
         {
           exerciseId: 'deadlift',
@@ -223,7 +223,7 @@ export function createDefaultState() {
       theme: 'light',
       sheetsWebhookUrl: DEFAULT_SHEETS_WEBHOOK_URL,
       barWeightLb: DEFAULT_BAR_WEIGHT_LB,
-      hasMicroPlates: true,
+      hasMicroPlates: false,
     },
     lastSelectedIds: ['pull-ups', 'squat', 'overhead-press', 'bench-press', 'deadlift'],
   };
@@ -337,10 +337,10 @@ export function hydrateState(raw) {
     hasMicroPlates:
       typeof candidate.settings?.hasMicroPlates === 'boolean'
         ? candidate.settings.hasMicroPlates
-        : true,
+        : false,
   };
 
-  // Seamless one-time migration from earlier unedited seed states -> v3 (includes Dec 28 Deadlifts)
+  // Seamless one-time migration from earlier unedited seed states -> v4 (+5 lb increments, no micro-plates)
   const rawVersion = typeof candidate.version === 'number' ? candidate.version : 1;
   const rawHistory = Array.isArray(candidate.history) ? candidate.history : [];
   const onlySeedHistory =
@@ -349,7 +349,10 @@ export function hydrateState(raw) {
   if (rawVersion < STATE_VERSION && onlySeedHistory && !candidate.activeSession) {
     return {
       ...fallback,
-      settings,
+      settings: {
+        ...settings,
+        hasMicroPlates: false,
+      },
     };
   }
 
