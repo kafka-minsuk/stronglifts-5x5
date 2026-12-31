@@ -3,7 +3,7 @@
  * Zero DOM or storage dependencies so every rule is deterministic and testable.
  */
 
-export const STATE_VERSION = 2;
+export const STATE_VERSION = 3;
 export const SETS_PER_EXERCISE = 5;
 export const DEFAULT_REST_SECONDS = 90;
 export const DEFAULT_WEIGHT_INCREMENT_LB = 2.5;
@@ -120,7 +120,7 @@ export function createDefaultExercises() {
       id: 'deadlift',
       name: 'Deadlifts',
       mode: 'weighted',
-      currentWeight: null,
+      currentWeight: 99.1,
       incrementLb: DEADLIFT_WEIGHT_INCREMENT_LB,
       targetReps: 5,
     },
@@ -186,6 +186,17 @@ export function createInitialHistory() {
           nextWeight: 96.6,
           weightDelta: 2.5,
         },
+        {
+          exerciseId: 'deadlift',
+          name: 'Deadlifts',
+          mode: 'weighted',
+          weight: 94.1,
+          targetReps: 5,
+          sets: [5, 5, 5, 5, 5],
+          succeeded: true,
+          nextWeight: 99.1,
+          weightDelta: 5,
+        },
       ],
     },
   ];
@@ -208,7 +219,7 @@ export function createDefaultState() {
       theme: 'light',
       sheetsWebhookUrl: DEFAULT_SHEETS_WEBHOOK_URL,
     },
-    lastSelectedIds: ['pull-ups', 'squat', 'overhead-press', 'bench-press'],
+    lastSelectedIds: ['pull-ups', 'squat', 'overhead-press', 'bench-press', 'deadlift'],
   };
 }
 
@@ -313,10 +324,13 @@ export function hydrateState(raw) {
         : DEFAULT_SHEETS_WEBHOOK_URL,
   };
 
-  // Seamless one-time migration from v1 empty state -> v2 seeded with 2026-12-28 initial session
+  // Seamless one-time migration from earlier unedited seed states -> v3 (includes Dec 28 Deadlifts)
   const rawVersion = typeof candidate.version === 'number' ? candidate.version : 1;
   const rawHistory = Array.isArray(candidate.history) ? candidate.history : [];
-  if (rawVersion < STATE_VERSION && rawHistory.length === 0 && !candidate.activeSession) {
+  const onlySeedHistory =
+    rawHistory.length === 0 ||
+    (rawHistory.length === 1 && rawHistory[0]?.id === 'seed-2026-12-28');
+  if (rawVersion < STATE_VERSION && onlySeedHistory && !candidate.activeSession) {
     return {
       ...fallback,
       settings,

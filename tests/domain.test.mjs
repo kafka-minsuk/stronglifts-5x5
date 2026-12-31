@@ -30,7 +30,8 @@ test('default state provides 5 seeded exercises with Dec 28 progression, Deadlif
   const deadlift = state.exercises.find((e) => e.id === 'deadlift');
   assert.equal(deadlift.name, 'Deadlifts');
   assert.equal(deadlift.incrementLb, 5);
-  assert.equal(deadlift.currentWeight, null);
+  assert.equal(deadlift.currentWeight, 99.1);
+  assert.equal(state.history[0].exercises.length, 5);
 
   const squat = state.exercises.find((e) => e.id === 'squat');
   assert.equal(squat.name, 'Squats');
@@ -43,8 +44,9 @@ test('default state provides 5 seeded exercises with Dec 28 progression, Deadlif
   assert.equal(pullups.targetReps, 4);
 });
 
-test('initial use requires starting weights for unconfigured exercises like Deadlifts', () => {
-  const state = createDefaultState();
+test('initial use requires starting weights for unconfigured exercises', () => {
+  let state = createDefaultState();
+  state = updateExercise(state, 'deadlift', { currentWeight: null });
   assert.throws(() => startSession(state, ['deadlift']), /starting values/i);
 
   const started = startSession(
