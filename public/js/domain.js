@@ -1450,3 +1450,139 @@ export function formatClock(totalSeconds) {
   const secs = clamped % 60;
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
+
+/**
+ * Format a timestamp or Date as local YYYY-MM-DD key.
+ * @param {number | Date} input
+ * @returns {string}
+ */
+export function toLocalDateKey(input) {
+  const d = input instanceof Date ? input : new Date(input);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+/**
+ * Exact integer day difference (keyB - keyA) immune to DST transitions.
+ * @param {string} keyA - YYYY-MM-DD
+ * @param {string} keyB - YYYY-MM-DD
+ * @returns {number}
+ */
+export function diffDateKeys(keyA, keyB) {
+  const [y1, m1, d1] = keyA.split('-').map(Number);
+  const [y2, m2, d2] = keyB.split('-').map(Number);
+  const utcA = Date.UTC(y1, m1 - 1, d1);
+  const utcB = Date.UTC(y2, m2 - 1, d2);
+  return Math.round((utcB - utcA) / 86_400_000);
+}
+
+/**
+ * Build a Monday-first monthly calendar grid with exact workout statuses:
+ * - 'worked': day has >= 1 logged session
+ * - 'past': day < todayKey and not worked out (greys out cleanly, never hatched)
+ * - 'potential': day >= todayKey, not worked out, and falls on every-other-day cadence (빗금질)
+ * - 'upcoming': day >= todayKey, not worked out, rest day
+ *
+ * @param {number} year
+ * @param {number} monthIndex0 - 0..11
+ * @param {SessionRecord[]} history
+ * @param {string} todayKey - Local YYYY-MM-DD
+ */
+export function buildMonthCalendar(year, monthIndex0, history, todayKey) {
+  /** @type {Map<string, SessionRecord[]>} */
+  const sessionsByDay = new Map();
+  /** @type {string | null} */
+  let latestWorkoutKey = null;
+
+  for (const rec of history || []) {
+    const key = toLocalDateKey(rec.finishedAt);
+    const list = sessionsByDay.get(key) || [];
+    list.push(rec);
+    sessionsByDay.set(key, list);
+    if (!latestWorkoutKey || key > latestWorkoutKey) {
+      latestWorkoutKey = key;
+    }
+  }
+
+  // Anchor future every-other-day cadence:
+  // If user worked out today or yesterday, continue every 2 days from latest workout.
+  // If user has no history or last worked out 2+ days ago, today is the next planned day.
+  let potentialAnchor = todayKey;
+  if (latestWorkoutKey) {
+    const daysSinceLast = diffDateKeys(latestWorkoutKey, todayKey);
+    if (daysSinceLast < 2) {
+      potentialAnchor = latestWorkoutKey;
+    }
+  }
+
+  const firstOfMonth = new Date(year, monthIndex0, 1);
+  const daysInMonth = new Date(year, monthIndex0 + 1, 0).getDate();
+  // Convert JS Sun=0..Sat=6 to Monday-first Mon=0..Sun=6
+  const leadingEmpty = (firstOfMonth.getDay() + 6) % 7;
+  const totalSlots = Math.ceil((leadingEmpty + daysInMonth) / 7) * 7;
+
+  const cells = [];
+  let workedCountInMonth = 0;
+  let plannedCountInMonth = 0;
+
+  for (let slot = 0; slot < totalSlots; slot++) {
+    const dayNum = slot - leadingEmpty + 1;
+    if (dayNum < 1 || dayNum > daysInMonth) {
+      cells.push({
+        inMonth: false,
+        day: null,
+        dateKey: null,
+        status: 'empty',
+        isToday: false,
+        sessions: [],
+      });
+      continue;
+    }
+
+    const dateKey = `${year}-${String(monthIndex0 + 1).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
+    const sessions = sessionsByDay.get(dateKey) || [];
+    const workedOut = sessions.length > 0;
+    const isToday = dateKey === todayKey;
+    const isPast = dateKey < todayKey;
+
+    /** @type {'worked' | 'past' | 'potential' | 'upcoming'} */
+    let status = 'upcoming';
+    if (workedOut) {
+      status = 'worked';
+      workedCountInMonth++;
+    } else if (isPast) {
+      status = 'past';
+    } else {
+      const offset = diffDateKeys(potentialAnchor, dateKey);
+      if (offset >= 0 && offset % 2 === 0) {
+        status = 'potential';
+        plannedCountInMonth++;
+      }
+    }
+
+    cells.push({
+      inMonth: true,
+      day: dayNum,
+      dateKey,
+      status,
+      isToday,
+      sessions,
+    });
+  }
+
+  const monthLabel = firstOfMonth.toLocaleDateString(undefined, {
+    month: 'long',
+    year: 'numeric',
+  });
+
+  return {
+    year,
+    monthIndex0,
+    monthLabel,
+    workedCountInMonth,
+    plannedCountInMonth,
+    cells,
+  };
+}

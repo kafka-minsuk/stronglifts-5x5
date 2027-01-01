@@ -3,6 +3,7 @@ import {
   adjustTimer,
   applyDeload,
   applyPulledSheetData,
+  buildMonthCalendar,
   calculatePlatesPerSide,
   calculateWarmupSets,
   cancelSession,
@@ -22,6 +23,7 @@ import {
   startManualTimer,
   startSession,
   tapSet,
+  toLocalDateKey,
   updateActiveExerciseTarget,
   updateActiveSessionNotes,
   updateExercise,
@@ -153,6 +155,7 @@ function renderWarmupBox(ex, settings) {
 }
 
 const ICONS = {
+  calendar: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>`,
   workout: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 6.5h11M6.5 17.5h11M4 9v6M20 9v6M7 4v16M17 4v16"/></svg>`,
   history: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>`,
   settings: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
@@ -174,8 +177,11 @@ export class AppUI {
     this.store = store;
     this.audio = audio;
     this.auth = auth;
-    this.tab = 'workout';
-    /** @type {null | { type: 'start-picker' | 'edit-exercise' | 'add-exercise' | 'quick-target' | 'session-summary' | 'import-json', payload?: any }} */
+    const now = new Date();
+    this.calYear = now.getFullYear();
+    this.calMonth = now.getMonth();
+    this.tab = this.store.getState().activeSession ? 'workout' : 'calendar';
+    /** @type {null | { type: 'start-picker' | 'edit-exercise' | 'add-exercise' | 'quick-target' | 'session-summary' | 'day-detail' | 'import-json', payload?: any }} */
     this.modal = null;
     this.pickerDraft = null;
     this.lastTappedKey = null;
@@ -303,7 +309,62 @@ export class AppUI {
 
     switch (action) {
       case 'switch-tab': {
-        this.tab = el.getAttribute('data-tab') || 'workout';
+        this.tab = el.getAttribute('data-tab') || 'calendar';
+        this.render();
+        break;
+      }
+
+      case 'cal-prev-month': {
+        this.calMonth--;
+        if (this.calMonth < 0) {
+          this.calMonth = 11;
+          this.calYear--;
+        }
+        this.render();
+        break;
+      }
+
+      case 'cal-next-month': {
+        this.calMonth++;
+        if (this.calMonth > 11) {
+          this.calMonth = 0;
+          this.calYear++;
+        }
+        this.render();
+        break;
+      }
+
+      case 'cal-today': {
+        const now = new Date();
+        this.calYear = now.getFullYear();
+        this.calMonth = now.getMonth();
+        this.render();
+        break;
+      }
+
+      case 'cal-select-month': {
+        const m = Number(el.getAttribute('data-month'));
+        if (Number.isInteger(m) && m >= 0 && m <= 11) {
+          this.calMonth = m;
+          this.render();
+        }
+        break;
+      }
+
+      case 'cal-open-day': {
+        const dateKey = el.getAttribute('data-date');
+        if (!dateKey) return;
+        const sessions = state.history.filter(
+          (rec) => toLocalDateKey(rec.finishedAt) === dateKey
+        );
+        if (sessions.length > 0) {
+          this.openModal({ type: 'day-detail', payload: { dateKey, sessions } });
+        }
+        break;
+      }
+
+      case 'resume-workout': {
+        this.tab = 'workout';
         this.render();
         break;
       }
@@ -858,17 +919,20 @@ export class AppUI {
     }
 
     const titles = {
+      calendar: 'Monthly Planner',
       workout: '5×5 StrongLift',
       history: 'History',
       settings: 'Settings',
     };
 
     const subtitle =
-      this.tab === 'workout'
+      this.tab === 'calendar'
         ? `${state.history.length} ${state.history.length === 1 ? 'session' : 'sessions'} logged`
-        : this.tab === 'history'
-          ? 'Automatic weight & rep log'
-          : `Rest timer ${formatClock(state.settings.restSeconds)}`;
+        : this.tab === 'workout'
+          ? `${state.exercises.length} exercises configured`
+          : this.tab === 'history'
+            ? 'Automatic weight & rep log'
+            : `Rest timer ${formatClock(state.settings.restSeconds)}`;
 
     this.$header.innerHTML = `
       <div class="header-brand">
@@ -891,7 +955,9 @@ export class AppUI {
   _renderMain(state) {
     this.$main.classList.toggle('has-timer', Boolean(state.restTimer));
 
-    if (this.tab === 'workout') {
+    if (this.tab === 'calendar') {
+      this.$main.innerHTML = this._renderCalendar(state);
+    } else if (this.tab === 'workout') {
       this.$main.innerHTML = state.activeSession
         ? this._renderActiveSession(state)
         : this._renderWorkoutIdle(state);
@@ -900,6 +966,103 @@ export class AppUI {
     } else {
       this.$main.innerHTML = this._renderSettings(state);
     }
+  }
+
+  _renderCalendar(state) {
+    const todayKey = toLocalDateKey(new Date());
+    const cal = buildMonthCalendar(this.calYear, this.calMonth, state.history, todayKey);
+    const months = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+    const weekdays = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
+
+    const monthPills = months
+      .map(
+        (label, idx) => `
+          <button
+            type="button"
+            class="month-pill ${idx === this.calMonth ? 'active' : ''}"
+            data-action="cal-select-month"
+            data-month="${idx}"
+          >${label}</button>
+        `
+      )
+      .join('');
+
+    const weekdayHeaders = weekdays
+      .map((w) => `<div class="calendar-weekday">${w}</div>`)
+      .join('');
+
+    const cellsHtml = cal.cells
+      .map((cell) => {
+        if (!cell.inMonth) {
+          return `<div class="cal-cell outside" aria-hidden="true"></div>`;
+        }
+        const classes = ['cal-cell', cell.status, cell.isToday ? 'today' : '']
+          .filter(Boolean)
+          .join(' ');
+        const content =
+          cell.status === 'worked'
+            ? `<span class="cal-worked-mark" aria-hidden="true">✓</span>`
+            : '';
+
+        if (cell.status === 'worked') {
+          return `
+            <button
+              type="button"
+              class="${classes}"
+              data-action="cal-open-day"
+              data-date="${escapeHtml(cell.dateKey)}"
+              aria-label="${escapeHtml(cell.dateKey)}: worked out"
+            >
+              <span class="cal-day-num">${cell.day}</span>
+              ${content}
+            </button>
+          `;
+        }
+
+        const ariaState =
+          cell.status === 'potential'
+            ? 'planned workout day'
+            : cell.status === 'past'
+              ? 'past day'
+              : 'upcoming rest day';
+        return `
+          <div class="${classes}" aria-label="${escapeHtml(cell.dateKey)}: ${ariaState}">
+            <span class="cal-day-num">${cell.day}</span>
+          </div>
+        `;
+      })
+      .join('');
+
+    const ctaHtml = state.activeSession
+      ? `<button class="btn btn-primary btn-full" data-action="resume-workout">Resume Active Workout</button>`
+      : `<button class="btn btn-primary btn-full" data-action="open-start-picker">Start Session</button>`;
+
+    return `
+      <section class="card planner-card">
+        <div class="planner-top">
+          <div>
+            <div class="planner-kicker">Monthly Planner</div>
+            <h2 class="planner-month-title">${escapeHtml(cal.monthLabel)}</h2>
+          </div>
+          <div class="planner-nav">
+            <button type="button" class="planner-nav-btn" data-action="cal-prev-month" aria-label="Previous month">‹</button>
+            <button type="button" class="planner-nav-btn" data-action="cal-today">Today</button>
+            <button type="button" class="planner-nav-btn" data-action="cal-next-month" aria-label="Next month">›</button>
+          </div>
+        </div>
+        <div class="month-pills">${monthPills}</div>
+        <div class="calendar-weekdays">${weekdayHeaders}</div>
+        <div class="calendar-grid">${cellsHtml}</div>
+        <div class="planner-legend">
+          <span class="legend-item"><span class="legend-swatch worked"></span>Worked out (${cal.workedCountInMonth})</span>
+          <span class="legend-item"><span class="legend-swatch potential"></span>Planned (${cal.plannedCountInMonth})</span>
+          <span class="legend-item"><span class="legend-swatch past"></span>Past</span>
+        </div>
+      </section>
+      <div class="start-cta-bar">
+        ${ctaHtml}
+      </div>
+    `;
   }
 
   _renderWorkoutIdle(state) {
@@ -1237,7 +1400,7 @@ export class AppUI {
         <div class="setting-row" style="margin-top:8px;">
           <div>
             <div style="font-weight:700;">Start Beep at 0:00</div>
-            <div class="field-hint">3-tone gym beep (uses iPhone media audio)</div>
+            <div class="field-hint">Ducks music briefly without stopping playback</div>
           </div>
           <button
             type="button"
@@ -1343,6 +1506,7 @@ export class AppUI {
 
   _renderTabBar(state) {
     const items = [
+      { id: 'calendar', label: 'Calendar', icon: ICONS.calendar },
       { id: 'workout', label: state.activeSession ? 'Active' : 'Workout', icon: ICONS.workout },
       { id: 'history', label: 'History', icon: ICONS.history },
       { id: 'settings', label: 'Settings', icon: ICONS.settings },
@@ -1440,6 +1604,11 @@ export class AppUI {
       this.$modalRoot.innerHTML = this._renderQuickTargetModal(state, this.modal.payload.exerciseId);
     } else if (this.modal.type === 'session-summary') {
       this.$modalRoot.innerHTML = this._renderSessionSummaryModal(this.modal.payload.record);
+    } else if (this.modal.type === 'day-detail') {
+      this.$modalRoot.innerHTML = this._renderDayDetailModal(
+        this.modal.payload.dateKey,
+        this.modal.payload.sessions
+      );
     } else if (this.modal.type === 'import-json') {
       this.$modalRoot.innerHTML = this._renderImportModal();
     }
@@ -1723,6 +1892,57 @@ export class AppUI {
           ${rows}
           ${summaryNote}
         </div>
+        <div class="modal-footer">
+          <button class="btn btn-primary btn-full" data-action="close-modal">Done</button>
+        </div>
+      </div>
+    `;
+  }
+
+  _renderDayDetailModal(dateKey, sessions) {
+    const blocks = sessions
+      .map((rec) => {
+        const rows = rec.exercises
+          .map((ex) => {
+            const circles = ex.sets
+              .map((reps) => {
+                const cls = getCircleClass(reps, ex.targetReps);
+                return `<span class="mini-circle ${cls}">${reps === null ? '–' : reps}</span>`;
+              })
+              .join('');
+            const detail =
+              ex.mode === 'bodyweight_reps'
+                ? `Goal ${ex.targetReps} reps`
+                : formatWeight(ex.weight);
+            return `
+              <div class="history-ex-row">
+                <div class="history-ex-left">
+                  <div class="history-ex-name">${escapeHtml(ex.name)}</div>
+                  <div class="history-ex-weight">${escapeHtml(detail)}</div>
+                </div>
+                <div class="mini-circles">${circles}</div>
+              </div>
+            `;
+          })
+          .join('');
+        const note = rec.notes ? `<div class="history-note">${escapeHtml(rec.notes)}</div>` : '';
+        return `
+          <div>
+            <div class="history-sub" style="margin-bottom:6px;">${escapeHtml(formatTimeOfDay(rec.finishedAt))} · ${escapeHtml(formatDuration(rec.startedAt, rec.finishedAt))}</div>
+            ${rows}
+            ${note}
+          </div>
+        `;
+      })
+      .join('');
+
+    return `
+      <div class="modal-sheet">
+        <div class="modal-header">
+          <h2 class="modal-title">${escapeHtml(dateKey)}</h2>
+          <button class="btn-ghost" data-action="close-modal">Close</button>
+        </div>
+        <div class="modal-body">${blocks}</div>
         <div class="modal-footer">
           <button class="btn btn-primary btn-full" data-action="close-modal">Done</button>
         </div>

@@ -1,33 +1,17 @@
 import { markTimerAlerted } from './domain.js';
 
-/**
- * Generate a base64 PCM WAV data URL for a crisp 3-tone gym timer start beep
- * (880Hz, 880Hz, 1320Hz with 2nd harmonic for clarity on iPhone speakers).
- * Pure JS, zero external audio assets.
- * @returns {string}
- */
-export function generateBeepWavDataUrl() {
-  const sampleRate = 22050;
-  const totalSec = 0.88;
-  const numSamples = Math.floor(sampleRate * totalSec);
-  const dataBytes = numSamples * 2; // 16-bit mono PCM
-  const buffer = new ArrayBuffer(44 + dataBytes);
-  const view = new DataView(buffer);
+export const BEEP_SAMPLE_RATE = 22050;
+export const BEEP_DURATION_SEC = 0.88;
 
-  // RIFF/WAVE header
-  writeAscii(view, 0, 'RIFF');
-  view.setUint32(4, 36 + dataBytes, true);
-  writeAscii(view, 8, 'WAVE');
-  writeAscii(view, 12, 'fmt ');
-  view.setUint32(16, 16, true); // PCM chunk size
-  view.setUint16(20, 1, true); // PCM format
-  view.setUint16(22, 1, true); // Mono
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true); // Byte rate
-  view.setUint16(32, 2, true); // Block align
-  view.setUint16(34, 16, true); // Bits per sample
-  writeAscii(view, 36, 'data');
-  view.setUint32(40, dataBytes, true);
+/**
+ * Generate raw mono Float32 PCM samples for the crisp 3-tone gym timer beep
+ * (880Hz, 880Hz, 1320Hz with gentle 2nd harmonic so it cuts through ducked music).
+ * @returns {Float32Array}
+ */
+export function generateBeepSamples() {
+  const sampleRate = BEEP_SAMPLE_RATE;
+  const numSamples = Math.floor(sampleRate * BEEP_DURATION_SEC);
+  const samples = new Float32Array(numSamples);
 
   const tones = [
     { freq: 880, start: 0.02, end: 0.16, amp: 0.72 },
@@ -38,7 +22,6 @@ export function generateBeepWavDataUrl() {
   for (let i = 0; i < numSamples; i++) {
     const t = i / sampleRate;
     let sample = 0;
-
     for (const tone of tones) {
       if (t >= tone.start && t <= tone.end) {
         const localT = t - tone.start;
@@ -46,16 +29,44 @@ export function generateBeepWavDataUrl() {
         const attack = Math.min(1, localT / 0.008);
         const release = Math.min(1, (dur - localT) / 0.015);
         const env = attack * release;
-        // Fundamental + gentle 2nd harmonic cuts through gym noise on small phone speakers
         const wave =
           0.78 * Math.sin(2 * Math.PI * tone.freq * localT) +
           0.22 * Math.sin(2 * Math.PI * tone.freq * 2 * localT);
         sample += wave * tone.amp * env;
       }
     }
+    samples[i] = Math.max(-1, Math.min(1, sample));
+  }
 
-    const clamped = Math.max(-1, Math.min(1, sample));
-    view.setInt16(44 + i * 2, Math.round(clamped * 32767), true);
+  return samples;
+}
+
+/**
+ * Generate a base64 PCM WAV data URL (kept for compatibility & unit tests).
+ * @returns {string}
+ */
+export function generateBeepWavDataUrl() {
+  const samples = generateBeepSamples();
+  const dataBytes = samples.length * 2;
+  const buffer = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buffer);
+
+  writeAscii(view, 0, 'RIFF');
+  view.setUint32(4, 36 + dataBytes, true);
+  writeAscii(view, 8, 'WAVE');
+  writeAscii(view, 12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, BEEP_SAMPLE_RATE, true);
+  view.setUint32(28, BEEP_SAMPLE_RATE * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeAscii(view, 36, 'data');
+  view.setUint32(40, dataBytes, true);
+
+  for (let i = 0; i < samples.length; i++) {
+    view.setInt16(44 + i * 2, Math.round(samples[i] * 32767), true);
   }
 
   const bytes = new Uint8Array(buffer);
@@ -77,31 +88,31 @@ function writeAscii(view, offset, str) {
 }
 
 /**
- * Reliable cross-platform + iOS Safari beep engine.
- * Combines:
- * 1. navigator.audioSession.type = 'playback' (iOS 17+ plays even when Silent switch is on)
- * 2. Persistent pre-unlocked HTMLAudioElement with inline PCM WAV (plays reliably after 90s rest & on Media channel)
- * 3. Web Audio API fallback/reinforcement with awaited resume()
+ * Music-safe iOS Safari beep engine.
+ *
+ * Root cause fix:
+ * - Never uses HTMLAudioElement (`new Audio()`), which claims iOS Now Playing and stops Spotify/Apple Music.
+ * - Never sets `navigator.audioSession.type = 'playback'`, which pauses other apps' music.
+ * - Uses `navigator.audioSession.type = 'transient'` during the 0.9s beep so iOS ducks
+ *   background music briefly, plays the beep cleanly via Web Audio AudioBufferSourceNode,
+ *   and restores `audioSession.type = 'ambient'` right after so music returns to full volume.
  */
 export class BeepAudio {
   constructor() {
     /** @type {AudioContext | null} */
     this._ctx = null;
-    /** @type {HTMLAudioElement | null} */
-    this._audioEl = null;
+    /** @type {AudioBuffer | null} */
+    this._beepBuffer = null;
     this._ctxUnlocked = false;
-    this._mediaUnlocked = false;
-    this._unlockingMedia = false;
-    this._playSeq = 0;
-    this._wavUrl = null;
+    this._restoreSessionTimer = null;
   }
 
-  _configureAudioSession() {
+  _setAudioSession(type) {
     if (typeof navigator !== 'undefined' && navigator.audioSession) {
       try {
-        navigator.audioSession.type = 'playback';
+        navigator.audioSession.type = type;
       } catch {
-        // Ignore on unsupported platforms
+        // Ignore on browsers without Web Audio Session API
       }
     }
   }
@@ -116,117 +127,79 @@ export class BeepAudio {
     return this._ctx;
   }
 
-  _ensureAudioElement() {
-    if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
-    if (!this._audioEl) {
-      if (!this._wavUrl) {
-        this._wavUrl = generateBeepWavDataUrl();
-      }
-      const el = new Audio(this._wavUrl);
-      el.preload = 'auto';
-      el.setAttribute('playsinline', '');
-      this._audioEl = el;
+  _ensureBeepBuffer(ctx) {
+    if (!this._beepBuffer) {
+      const samples = generateBeepSamples();
+      const buffer = ctx.createBuffer(1, samples.length, BEEP_SAMPLE_RATE);
+      buffer.copyToChannel(samples, 0);
+      this._beepBuffer = buffer;
     }
-    return this._audioEl;
+    return this._beepBuffer;
   }
 
   /**
-   * Call synchronously inside any user tap handler (e.g. tapping a set circle).
-   * Unlocks BOTH HTMLAudioElement and AudioContext for deferred timer playback on iOS Safari.
+   * Synchronously unlock Web Audio inside a user gesture without interrupting music.
    */
   unlock() {
-    this._configureAudioSession();
-
+    this._setAudioSession('ambient');
     const ctx = this._ensureContext();
-    if (ctx) {
-      if (ctx.state === 'suspended') {
-        ctx.resume().catch(() => {});
-      }
-      if (!this._ctxUnlocked) {
-        try {
-          const buffer = ctx.createBuffer(1, 1, 22050);
-          const source = ctx.createBufferSource();
-          source.buffer = buffer;
-          source.connect(ctx.destination);
-          source.start(0);
-          this._ctxUnlocked = true;
-        } catch {
-          // Ignore
-        }
-      }
+    if (!ctx) return;
+
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
     }
 
-    const el = this._ensureAudioElement();
-    if (el && !this._mediaUnlocked && !this._unlockingMedia) {
-      this._unlockingMedia = true;
-      const seq = ++this._playSeq;
-      el.muted = true;
-      el.volume = 0;
-      const playPromise = el.play();
-      if (playPromise && typeof playPromise.then === 'function') {
-        playPromise
-          .then(() => {
-            if (this._playSeq !== seq) return;
-            el.pause();
-            el.currentTime = 0;
-            el.muted = false;
-            el.volume = 1;
-            this._mediaUnlocked = true;
-            this._unlockingMedia = false;
-          })
-          .catch(() => {
-            if (this._playSeq !== seq) return;
-            el.muted = false;
-            el.volume = 1;
-            this._unlockingMedia = false;
-          });
-      } else {
-        el.pause();
-        el.currentTime = 0;
-        el.muted = false;
-        el.volume = 1;
-        this._mediaUnlocked = true;
-        this._unlockingMedia = false;
+    if (!this._ctxUnlocked) {
+      try {
+        const silent = ctx.createBuffer(1, 1, BEEP_SAMPLE_RATE);
+        const source = ctx.createBufferSource();
+        source.buffer = silent;
+        source.connect(ctx.destination);
+        source.start(0);
+        this._ctxUnlocked = true;
+      } catch {
+        // Ignore
       }
     }
   }
 
   /**
-   * Play the crisp 3-tone start beep.
-   * Uses HTMLAudioElement WAV (audible on iPhone Media channel) with Web Audio fallback.
+   * Duck background music briefly (`transient`), play the 3-tone beep via Web Audio,
+   * then switch back to `ambient` so music volume smoothly restores without stopping.
    */
   playStartBeep() {
-    this._configureAudioSession();
-    this._playSeq++;
-    this._unlockingMedia = false;
-    let mediaStarted = false;
+    const ctx = this._ensureContext();
+    if (!ctx) return;
 
-    const el = this._ensureAudioElement();
-    if (el) {
-      try {
-        el.pause();
-        el.currentTime = 0;
-        el.muted = false;
-        el.volume = 1;
-        const p = el.play();
-        mediaStarted = true;
-        if (p && typeof p.then === 'function') {
-          p.then(() => {
-            this._mediaUnlocked = true;
-          }).catch(() => {
-            // If HTMLAudio playback was blocked, fall back to Web Audio tones
-            this._playWebAudioTones();
-          });
-        } else {
-          this._mediaUnlocked = true;
-        }
-      } catch {
-        mediaStarted = false;
-      }
+    if (this._restoreSessionTimer !== null) {
+      window.clearTimeout(this._restoreSessionTimer);
+      this._restoreSessionTimer = null;
     }
 
-    if (!mediaStarted) {
-      this._playWebAudioTones();
+    // Request transient ducking (lowers music during alert, never kills playback)
+    this._setAudioSession('transient');
+
+    const playBuffer = () => {
+      try {
+        const buffer = this._ensureBeepBuffer(ctx);
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+        source.connect(ctx.destination);
+        source.onended = () => {
+          this._scheduleSessionRestore();
+        };
+        source.start(0);
+      } catch {
+        this._scheduleSessionRestore();
+      }
+    };
+
+    if (ctx.state === 'suspended') {
+      ctx.resume().then(playBuffer).catch(() => {
+        this._scheduleSessionRestore();
+      });
+    } else {
+      playBuffer();
     }
 
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
@@ -238,49 +211,22 @@ export class BeepAudio {
     }
   }
 
-  _playWebAudioTones() {
-    const ctx = this._ensureContext();
-    if (!ctx) return;
-
-    const schedule = () => {
-      const now = ctx.currentTime + 0.02;
-      const tones = [
-        { freq: 880, start: 0.0, duration: 0.14, gain: 0.45 },
-        { freq: 880, start: 0.22, duration: 0.14, gain: 0.45 },
-        { freq: 1320, start: 0.44, duration: 0.36, gain: 0.55 },
-      ];
-
-      for (const tone of tones) {
-        const osc = ctx.createOscillator();
-        const gainNode = ctx.createGain();
-
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(tone.freq, now + tone.start);
-
-        gainNode.gain.setValueAtTime(0.0001, now + tone.start);
-        gainNode.gain.exponentialRampToValueAtTime(tone.gain, now + tone.start + 0.012);
-        gainNode.gain.exponentialRampToValueAtTime(0.0001, now + tone.start + tone.duration);
-
-        osc.connect(gainNode);
-        gainNode.connect(ctx.destination);
-
-        osc.start(now + tone.start);
-        osc.stop(now + tone.start + tone.duration + 0.02);
-      }
-    };
-
-    if (ctx.state === 'suspended') {
-      ctx.resume().then(schedule).catch(() => {});
-    } else {
-      schedule();
+  _scheduleSessionRestore() {
+    if (this._restoreSessionTimer !== null) {
+      window.clearTimeout(this._restoreSessionTimer);
     }
+    this._restoreSessionTimer = window.setTimeout(() => {
+      this._restoreSessionTimer = null;
+      this._setAudioSession('ambient');
+    }, 150);
   }
 }
 
 /**
- * Wall-clock Rest Timer observer.
+ * Wall-clock Rest Timer observer with Screen Wake Lock.
  * Polls every 200ms and on document visibilitychange so iOS backgrounding
- * never causes timer drift. Updates ONLY the timer dock callback (no full-page re-render).
+ * never causes timer drift. Keeps the screen awake during active rest so the
+ * Web Audio beep fires on time without touching background music.
  */
 export class RestTimerDriver {
   /**

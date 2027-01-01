@@ -11,9 +11,11 @@ import {
   adjustTimer,
   applyDeload,
   applyPulledSheetData,
+  buildMonthCalendar,
   calculatePlatesPerSide,
   calculateWarmupSets,
   computeDeloadWeight,
+  diffDateKeys,
   hydrateState,
   formatClock,
   moveExercise,
@@ -444,4 +446,58 @@ test('applyPulledSheetData restores sessions, custom exercises, and failStreak i
   const second = applyPulledSheetData(first.state, pulledRows);
   assert.equal(second.state.history.length, 2);
   assert.equal(second.state.exercises.length, first.state.exercises.length);
+});
+
+test('buildMonthCalendar marks worked days, greys out past days without hatching, and hatches future every-other-day slots', () => {
+  const history = [
+    {
+      id: 'dec-28',
+      startedAt: new Date(2026, 11, 28, 18, 0, 0).getTime(),
+      finishedAt: new Date(2026, 11, 28, 19, 0, 0).getTime(),
+      exercises: [],
+    },
+  ];
+
+  // Viewing December 2026 when today is 2027-01-01:
+  // Dec 28 worked, Dec 29/30/31 are past -> greyed out (never potential!)
+  const dec = buildMonthCalendar(2026, 11, history, '2027-01-01');
+  const decByDay = new Map(dec.cells.filter((c) => c.inMonth).map((c) => [c.day, c]));
+  assert.equal(decByDay.get(28).status, 'worked');
+  assert.equal(decByDay.get(29).status, 'past');
+  assert.equal(decByDay.get(30).status, 'past');
+  assert.equal(decByDay.get(31).status, 'past');
+  assert.equal(dec.workedCountInMonth, 1);
+  assert.equal(dec.plannedCountInMonth, 0);
+
+  // Viewing January 2027 when today is 2027-01-01 (4 days since Dec 28 -> due today!):
+  // Jan 1 (today) potential, Jan 2 upcoming, Jan 3 potential, Jan 4 upcoming, Jan 5 potential
+  const jan = buildMonthCalendar(2027, 0, history, '2027-01-01');
+  const janByDay = new Map(jan.cells.filter((c) => c.inMonth).map((c) => [c.day, c]));
+  assert.equal(janByDay.get(1).status, 'potential');
+  assert.equal(janByDay.get(1).isToday, true);
+  assert.equal(janByDay.get(2).status, 'upcoming');
+  assert.equal(janByDay.get(3).status, 'potential');
+  assert.equal(janByDay.get(4).status, 'upcoming');
+  assert.equal(janByDay.get(5).status, 'potential');
+
+  // If user worked out yesterday (2026-12-31) and today is 2027-01-01:
+  // Jan 1 (today) is rest ('upcoming'), Jan 2 is potential, Jan 3 is rest, Jan 4 is potential
+  const historyYesterday = [
+    ...history,
+    {
+      id: 'dec-31',
+      startedAt: new Date(2026, 11, 31, 18, 0, 0).getTime(),
+      finishedAt: new Date(2026, 11, 31, 19, 0, 0).getTime(),
+      exercises: [],
+    },
+  ];
+  const janRestToday = buildMonthCalendar(2027, 0, historyYesterday, '2027-01-01');
+  const janRestByDay = new Map(janRestToday.cells.filter((c) => c.inMonth).map((c) => [c.day, c]));
+  assert.equal(janRestByDay.get(1).status, 'upcoming');
+  assert.equal(janRestByDay.get(2).status, 'potential');
+  assert.equal(janRestByDay.get(3).status, 'upcoming');
+  assert.equal(janRestByDay.get(4).status, 'potential');
+
+  // Confirm diffDateKeys handles month/year boundaries cleanly
+  assert.equal(diffDateKeys('2026-12-28', '2027-01-01'), 4);
 });

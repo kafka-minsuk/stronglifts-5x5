@@ -1,4 +1,4 @@
-const CACHE_NAME = 'stronglifts-5x5-v5';
+const CACHE_NAME = 'stronglifts-5x5-v6';
 const APP_SHELL = [
   './',
   './index.html',
