@@ -3,12 +3,15 @@ import { BeepAudio, RestTimerDriver } from './audio.js';
 import { AuthStore } from './auth.js';
 import { AppUI } from './ui.js';
 
-const store = new AppStore();
-const audio = new BeepAudio();
 const auth = new AuthStore();
+const store = new AppStore(
+  typeof window !== 'undefined' ? window.localStorage : null,
+  auth.getUsername()
+);
+const audio = new BeepAudio();
 const ui = new AppUI(store, audio, auth);
 const timerDriver = new RestTimerDriver(store, audio, (info) => {
-  if (auth.isUnlocked()) {
+  if (auth.isAuthenticated()) {
     ui.updateTimerDock(info);
   }
 });

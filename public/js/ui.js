@@ -10,6 +10,7 @@ import {
   computeDeloadWeight,
   deleteExercise,
   deleteHistoryRecord,
+  DEFAULT_SHEETS_WEBHOOK_URL,
   DELOAD_STRIKE_THRESHOLD,
   dismissTimer,
   finishSession,
@@ -30,6 +31,8 @@ import {
   updateSettings,
 } from './domain.js';
 import {
+  changeAccountPassword,
+  loginAccount,
   pullHistoryFromSheets,
   syncSessionToSheets,
   testSheetsConnection,
@@ -181,11 +184,13 @@ export class AppUI {
     this.calYear = now.getFullYear();
     this.calMonth = now.getMonth();
     this.tab = this.store.getState().activeSession ? 'workout' : 'calendar';
-    /** @type {null | { type: 'start-picker' | 'edit-exercise' | 'add-exercise' | 'quick-target' | 'session-summary' | 'day-detail' | 'import-json', payload?: any }} */
+    /** @type {null | { type: 'start-picker' | 'edit-exercise' | 'add-exercise' | 'quick-target' | 'session-summary' | 'day-detail' | 'change-password' | 'import-json', payload?: any }} */
     this.modal = null;
     this.pickerDraft = null;
     this.lastTappedKey = null;
     this.lockError = '';
+    this.lockUsernameDraft = '';
+    this.loginBusy = false;
     this._suppressNextRender = false;
 
     this.$lockScreen = document.getElementById('lock-screen');
@@ -510,10 +515,19 @@ export class AppUI {
         break;
       }
 
+      case 'open-change-password': {
+        this.openModal({ type: 'change-password' });
+        break;
+      }
+
       case 'lock-app': {
-        this.auth.lock();
+        const prevUser = this.auth.getUsername();
+        this.auth.logout();
+        this.store.switchUser('');
         this.closeModal();
         this.lockError = '';
+        this.lockUsernameDraft = prevUser;
+        this.loginBusy = false;
         this.render();
         break;
       }
@@ -697,11 +711,12 @@ export class AppUI {
 
   async _syncRecordToSheets(record, showFeedback = false) {
     const state = this.store.getState();
-    const webhookUrl = state.settings.sheetsWebhookUrl;
-    if (!webhookUrl) return;
+    const webhookUrl = state.settings.sheetsWebhookUrl || DEFAULT_SHEETS_WEBHOOK_URL;
+    const token = this.auth.getToken();
+    if (!webhookUrl || !token) return;
 
     this.store.update((s) => setRecordSyncStatus(s, record.id, 'pending', ''));
-    const result = await syncSessionToSheets(webhookUrl, this.auth.getPasscode(), record);
+    const result = await syncSessionToSheets(webhookUrl, token, record);
     if (result.ok) {
       this.store.update((s) => setRecordSyncStatus(s, record.id, 'synced', ''));
       this.toast('Synced workout to Google Sheets');
@@ -715,23 +730,25 @@ export class AppUI {
 
   async _testSheetsConnection() {
     const state = this.store.getState();
-    const result = await testSheetsConnection(
-      state.settings.sheetsWebhookUrl,
-      this.auth.getPasscode()
-    );
+    const webhookUrl = state.settings.sheetsWebhookUrl || DEFAULT_SHEETS_WEBHOOK_URL;
+    const result = await testSheetsConnection(webhookUrl, this.auth.getToken());
+    if (result.ok && result.sheetUrl) {
+      this.auth.updateSheetMeta({ sheetUrl: result.sheetUrl });
+    }
     this.toast(result.message);
   }
 
   async _restoreFromSheets() {
     const state = this.store.getState();
+    const webhookUrl = state.settings.sheetsWebhookUrl || DEFAULT_SHEETS_WEBHOOK_URL;
     this.toast('Restoring from Google Sheets...');
-    const result = await pullHistoryFromSheets(
-      state.settings.sheetsWebhookUrl,
-      this.auth.getPasscode()
-    );
+    const result = await pullHistoryFromSheets(webhookUrl, this.auth.getToken());
     if (!result.ok) {
       this.toast(result.message);
       return;
+    }
+    if (result.sheetUrl) {
+      this.auth.updateSheetMeta({ sheetUrl: result.sheetUrl });
     }
     let count = 0;
     this.store.update((s) => {
@@ -742,18 +759,87 @@ export class AppUI {
     this.toast(`Restored ${count} ${count === 1 ? 'session' : 'sessions'} from Google Sheets`);
   }
 
+  async _submitLogin(username, password) {
+    if (this.loginBusy) return;
+    const cleanUser = String(username || '').trim();
+    const cleanPass = String(password || '');
+    this.lockUsernameDraft = cleanUser;
+
+    if (!cleanUser || !cleanPass) {
+      this.lockError = 'Enter both username and password.';
+      this.renderLockScreen(true);
+      return;
+    }
+
+    this.loginBusy = true;
+    this.lockError = '';
+    this.renderLockScreen(false);
+
+    const webhookUrl =
+      this.store.getState().settings.sheetsWebhookUrl || DEFAULT_SHEETS_WEBHOOK_URL;
+    const result = await loginAccount(webhookUrl, cleanUser, cleanPass);
+    this.loginBusy = false;
+
+    if (!result.ok) {
+      this.lockError = result.message || 'Invalid username or password.';
+      this.renderLockScreen(true);
+      return;
+    }
+
+    this.auth.setSession({
+      username: result.username,
+      token: result.token,
+      sheetUrl: result.sheetUrl,
+      sheetTitle: result.sheetTitle,
+    });
+    this.store.switchUser(result.username);
+    if (result.rows.length > 0) {
+      this.store.update((s) => applyPulledSheetData(s, result.rows).state);
+    }
+
+    const now = new Date();
+    this.calYear = now.getFullYear();
+    this.calMonth = now.getMonth();
+    this.tab = this.store.getState().activeSession ? 'workout' : 'calendar';
+    this.lockError = '';
+    this.render();
+    this.toast(`Signed in as ${result.username}`);
+  }
+
+  async _submitChangePassword(currentPassword, newPassword) {
+    const webhookUrl =
+      this.store.getState().settings.sheetsWebhookUrl || DEFAULT_SHEETS_WEBHOOK_URL;
+    const result = await changeAccountPassword(
+      webhookUrl,
+      this.auth.getToken(),
+      currentPassword,
+      newPassword
+    );
+    if (!result.ok) {
+      this.toast(result.message);
+      return;
+    }
+    if (result.token) {
+      this.auth.updateToken(result.token);
+    }
+    this.closeModal();
+    this.toast('Password updated');
+  }
+
   _handleFormSubmit(formName, form) {
     const fd = new FormData(form);
 
     if (formName === 'unlock-app') {
+      const username = String(fd.get('username') || '');
       const password = String(fd.get('password') || '');
-      if (this.auth.unlock(password)) {
-        this.lockError = '';
-        this.render();
-      } else {
-        this.lockError = 'Incorrect password. Try again.';
-        this.renderLockScreen(true);
-      }
+      this._submitLogin(username, password);
+      return;
+    }
+
+    if (formName === 'change-password') {
+      const currentPassword = String(fd.get('currentPassword') || '');
+      const newPassword = String(fd.get('newPassword') || '');
+      this._submitChangePassword(currentPassword, newPassword);
       return;
     }
 
@@ -848,7 +934,7 @@ export class AppUI {
     const state = this.store.getState();
     document.documentElement.setAttribute('data-theme', state.settings.theme);
 
-    if (!this.auth.isUnlocked()) {
+    if (!this.auth.isAuthenticated()) {
       this.$appShell.classList.add('hidden');
       this.$lockScreen.classList.remove('hidden');
       this.renderLockScreen(false);
@@ -874,9 +960,25 @@ export class AppUI {
         <div class="lock-brand">
           <div class="lock-logo">5×5</div>
           <h1 class="lock-title">5×5 StrongLift</h1>
-          <p class="lock-sub">Enter your password to access your workout log</p>
+          <p class="lock-sub">Sign in to access your workout log and personal Google Sheet</p>
         </div>
         <form data-form="unlock-app" style="display:flex; flex-direction:column; gap:12px;">
+          <label class="field">
+            <span class="field-label">Username</span>
+            <input
+              class="input"
+              type="text"
+              name="username"
+              autocomplete="username"
+              autocapitalize="none"
+              autocorrect="off"
+              spellcheck="false"
+              placeholder="Enter username"
+              value="${escapeHtml(this.lockUsernameDraft)}"
+              required
+              ${this.loginBusy ? 'disabled' : ''}
+            />
+          </label>
           <label class="field">
             <span class="field-label">Password</span>
             <input
@@ -886,11 +988,13 @@ export class AppUI {
               autocomplete="current-password"
               placeholder="Enter password"
               required
-              autofocus
+              ${this.loginBusy ? 'disabled' : ''}
             />
           </label>
           ${this.lockError ? `<div class="error-text">${escapeHtml(this.lockError)}</div>` : ''}
-          <button type="submit" class="btn btn-primary btn-full">Unlock</button>
+          <button type="submit" class="btn btn-primary btn-full" ${this.loginBusy ? 'disabled' : ''}>
+            ${this.loginBusy ? 'Signing in…' : 'Sign In'}
+          </button>
         </form>
       </div>
     `;
@@ -927,7 +1031,7 @@ export class AppUI {
 
     const subtitle =
       this.tab === 'calendar'
-        ? `${state.history.length} ${state.history.length === 1 ? 'session' : 'sessions'} logged`
+        ? `${escapeHtml(this.auth.getUsername())} · ${state.history.length} ${state.history.length === 1 ? 'session' : 'sessions'}`
         : this.tab === 'workout'
           ? `${state.exercises.length} exercises configured`
           : this.tab === 'history'
@@ -1451,29 +1555,42 @@ export class AppUI {
         </div>
       </section>
 
-      <div class="section-title">Google Sheets Auto-Logging</div>
+      <div class="section-title">Account &amp; Personal Google Sheet</div>
       <section class="card">
-        <form data-form="sheets-settings" style="display:flex; flex-direction:column; gap:10px;">
-          <label class="field">
-            <span class="field-label">Apps Script Web App URL</span>
-            <input
-              class="input"
-              type="url"
-              name="sheetsWebhookUrl"
-              placeholder="https://script.google.com/macros/s/.../exec"
-              value="${escapeHtml(state.settings.sheetsWebhookUrl || '')}"
-            />
-            <span class="field-hint">Logs Date, Time, Exercise, Weight, Sets 1–5, and Next Weight automatically whenever you tap Finish.</span>
-          </label>
-          <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <button type="submit" class="btn btn-primary btn-sm" style="flex:1;">Save URL</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-action="test-sheets">Test Sync</button>
+        <div class="setting-row">
+          <div>
+            <div style="font-weight:700;">Signed in as ${escapeHtml(this.auth.getUsername())}</div>
+            <div class="field-hint">${escapeHtml(this.auth.getSheetTitle() || 'Personal workout spreadsheet')}</div>
           </div>
-          <button type="button" class="btn btn-secondary btn-full btn-sm" data-action="restore-sheets">Restore History from Google Sheets</button>
-        </form>
+          <button class="btn btn-secondary btn-sm" data-action="lock-app">Sign Out</button>
+        </div>
+        ${
+          this.auth.getSheetUrl()
+            ? `<div class="setting-row">
+                <a
+                  href="${escapeHtml(this.auth.getSheetUrl())}"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn btn-primary btn-full btn-sm"
+                  style="text-decoration:none;"
+                >Open My Google Sheet ↗</a>
+              </div>`
+            : ''
+        }
+        <div class="setting-row" style="gap:8px;">
+          <button type="button" class="btn btn-secondary btn-sm" style="flex:1;" data-action="test-sheets">Test Sync</button>
+          <button type="button" class="btn btn-secondary btn-sm" style="flex:1;" data-action="restore-sheets">Restore from Sheet</button>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div style="font-weight:700;">Password</div>
+            <div class="field-hint">Update your login password</div>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="open-change-password">Change</button>
+        </div>
       </section>
 
-      <div class="section-title">Appearance &amp; Security</div>
+      <div class="section-title">Appearance</div>
       <section class="card">
         <div class="setting-row">
           <div style="font-weight:700;">Theme</div>
@@ -1482,13 +1599,23 @@ export class AppUI {
             <button class="segmented-btn ${theme === 'dark' ? 'active' : ''}" data-action="setting-theme" data-theme="dark">Dark</button>
           </div>
         </div>
-        <div class="setting-row">
-          <div>
-            <div style="font-weight:700;">Password Lock</div>
-            <div class="field-hint">Require password again on this device</div>
-          </div>
-          <button class="btn btn-secondary btn-sm" data-action="lock-app">Lock App</button>
-        </div>
+      </section>
+
+      <div class="section-title">Sync Endpoint (Advanced)</div>
+      <section class="card">
+        <form data-form="sheets-settings" style="display:flex; flex-direction:column; gap:10px;">
+          <label class="field">
+            <span class="field-label">Master Apps Script URL</span>
+            <input
+              class="input"
+              type="url"
+              name="sheetsWebhookUrl"
+              placeholder="https://script.google.com/macros/s/.../exec"
+              value="${escapeHtml(state.settings.sheetsWebhookUrl || '')}"
+            />
+          </label>
+          <button type="submit" class="btn btn-secondary btn-full btn-sm">Save Endpoint URL</button>
+        </form>
       </section>
 
       <div class="section-title">Data &amp; Backup</div>
@@ -1609,6 +1736,8 @@ export class AppUI {
         this.modal.payload.dateKey,
         this.modal.payload.sessions
       );
+    } else if (this.modal.type === 'change-password') {
+      this.$modalRoot.innerHTML = this._renderChangePasswordModal();
     } else if (this.modal.type === 'import-json') {
       this.$modalRoot.innerHTML = this._renderImportModal();
     }
@@ -1946,6 +2075,32 @@ export class AppUI {
         <div class="modal-footer">
           <button class="btn btn-primary btn-full" data-action="close-modal">Done</button>
         </div>
+      </div>
+    `;
+  }
+
+  _renderChangePasswordModal() {
+    return `
+      <div class="modal-sheet">
+        <div class="modal-header">
+          <h2 class="modal-title">Change Password</h2>
+          <button class="btn-ghost" data-action="close-modal">Close</button>
+        </div>
+        <form data-form="change-password">
+          <div class="modal-body">
+            <label class="field">
+              <span class="field-label">Current Password</span>
+              <input class="input" type="password" name="currentPassword" autocomplete="current-password" required />
+            </label>
+            <label class="field">
+              <span class="field-label">New Password</span>
+              <input class="input" type="password" name="newPassword" autocomplete="new-password" minlength="4" required />
+            </label>
+          </div>
+          <div class="modal-footer">
+            <button type="submit" class="btn btn-primary btn-full">Update Password</button>
+          </div>
+        </form>
       </div>
     `;
   }

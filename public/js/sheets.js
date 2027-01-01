@@ -1,5 +1,5 @@
 /**
- * Google Sheets workout logger via Google Apps Script Web App webhook.
+ * Multi-user Google Sheets API client via Master Google Apps Script Web App.
  * Uses text/plain POST to avoid CORS preflight failures on Google Apps Script.
  */
 
@@ -50,139 +50,119 @@ export function buildSheetRows(record) {
   });
 }
 
-/**
- * Send a completed session to the user's Google Apps Script Web App.
- * @param {string} webhookUrl
- * @param {string} passcode
- * @param {import('./domain.js').SessionRecord} record
- * @returns {Promise<{ ok: boolean, message: string }>}
- */
-export async function syncSessionToSheets(webhookUrl, passcode, record) {
-  const url = String(webhookUrl || '').trim();
-  if (!url) {
-    return { ok: false, message: 'Google Sheets Web App URL not configured.' };
+async function postJson(url, body) {
+  const cleanUrl = String(url || '').trim();
+  if (!cleanUrl) {
+    return { ok: false, error: 'Google Apps Script URL not configured.' };
   }
+  try {
+    const res = await fetch(cleanUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(body),
+    });
+    const text = await res.text();
+    let parsed = null;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      // Apps Script may return HTML on unexpected errors
+    }
+    if (!res.ok || !parsed) {
+      return { ok: false, error: parsed?.error || `Request failed (HTTP ${res.status})` };
+    }
+    return parsed;
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Network error contacting server.' };
+  }
+}
 
-  const payload = {
+/**
+ * Sign in with username + password via Master Apps Script.
+ * Returns HMAC token, that account's personal Sheet URL, and its workout rows.
+ */
+export async function loginAccount(webhookUrl, username, password) {
+  const res = await postJson(webhookUrl, {
+    action: 'login',
+    username: String(username || '').trim(),
+    password: String(password || ''),
+  });
+  if (!res.ok) {
+    return { ok: false, message: res.error || 'Invalid username or password.' };
+  }
+  return {
+    ok: true,
+    token: res.token,
+    username: res.username,
+    sheetUrl: res.sheetUrl || '',
+    sheetTitle: res.sheetTitle || '',
+    rows: Array.isArray(res.rows) ? res.rows : [],
+  };
+}
+
+/**
+ * Send a completed session to the authenticated user's linked Google Sheet.
+ */
+export async function syncSessionToSheets(webhookUrl, token, record) {
+  const res = await postJson(webhookUrl, {
     action: 'log_session',
-    passcode,
+    token,
     sessionId: record.id,
     rows: buildSheetRows(record),
+  });
+  if (!res.ok) {
+    return { ok: false, message: res.error || 'Sync failed' };
+  }
+  return { ok: true, message: res.message || 'Synced to Google Sheets' };
+}
+
+/**
+ * Verify connectivity & token with the user's linked Google Sheet.
+ */
+export async function testSheetsConnection(webhookUrl, token) {
+  const res = await postJson(webhookUrl, { action: 'ping', token });
+  if (!res.ok) {
+    return { ok: false, message: res.error || 'Connection failed' };
+  }
+  return {
+    ok: true,
+    sheetUrl: res.sheetUrl || '',
+    message: res.message || 'Connected to Google Sheets!',
   };
-
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(payload),
-    });
-
-    const text = await res.text();
-    let parsed = null;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      // Apps Script may return HTML on auth/URL errors
-    }
-
-    if (!res.ok || (parsed && parsed.ok === false)) {
-      return {
-        ok: false,
-        message: parsed?.error || `Sync failed (HTTP ${res.status})`,
-      };
-    }
-
-    return {
-      ok: true,
-      message: parsed?.message || 'Synced to Google Sheets',
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      message: err?.message || 'Network error while syncing to Google Sheets',
-    };
-  }
 }
 
 /**
- * Verify connectivity & passcode with the deployed Google Apps Script Web App.
- * @param {string} webhookUrl
- * @param {string} passcode
- * @returns {Promise<{ ok: boolean, message: string }>}
+ * Pull all workout rows from the authenticated user's linked Google Sheet.
  */
-export async function testSheetsConnection(webhookUrl, passcode) {
-  const url = String(webhookUrl || '').trim();
-  if (!url) {
-    return { ok: false, message: 'Enter your Google Apps Script Web App URL first.' };
+export async function pullHistoryFromSheets(webhookUrl, token) {
+  const res = await postJson(webhookUrl, { action: 'pull_history', token });
+  if (!res.ok || !Array.isArray(res.rows)) {
+    return { ok: false, rows: [], message: res.error || 'Restore failed' };
   }
-
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ action: 'ping', passcode }),
-    });
-    const text = await res.text();
-    let parsed = null;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      // Ignore parse error
-    }
-    if (!res.ok || !parsed?.ok) {
-      return {
-        ok: false,
-        message: parsed?.error || `Connection failed (HTTP ${res.status})`,
-      };
-    }
-    return { ok: true, message: parsed.message || 'Connected to Google Sheets!' };
-  } catch (err) {
-    return { ok: false, message: err?.message || 'Could not reach webhook URL.' };
-  }
+  return {
+    ok: true,
+    rows: res.rows,
+    sheetUrl: res.sheetUrl || '',
+    message: `Restored ${res.rows.length} rows from Google Sheets`,
+  };
 }
 
 /**
- * Pull all workout rows from the Google Sheet for two-way restore.
- * @param {string} webhookUrl
- * @param {string} passcode
- * @returns {Promise<{ ok: boolean, rows: any[], message: string }>}
+ * Change password for the currently authenticated user.
  */
-export async function pullHistoryFromSheets(webhookUrl, passcode) {
-  const url = String(webhookUrl || '').trim();
-  if (!url) {
-    return { ok: false, rows: [], message: 'Google Sheets Web App URL not configured.' };
+export async function changeAccountPassword(webhookUrl, token, currentPassword, newPassword) {
+  const res = await postJson(webhookUrl, {
+    action: 'change_password',
+    token,
+    currentPassword,
+    newPassword,
+  });
+  if (!res.ok) {
+    return { ok: false, message: res.error || 'Could not update password.' };
   }
-
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ action: 'pull_history', passcode }),
-    });
-    const text = await res.text();
-    let parsed = null;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      // Ignore parse error
-    }
-    if (!res.ok || !parsed?.ok || !Array.isArray(parsed.rows)) {
-      return {
-        ok: false,
-        rows: [],
-        message: parsed?.error || `Restore failed (HTTP ${res.status})`,
-      };
-    }
-    return {
-      ok: true,
-      rows: parsed.rows,
-      message: `Restored ${parsed.rows.length} rows from Google Sheets`,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      rows: [],
-      message: err?.message || 'Network error while restoring from Google Sheets',
-    };
-  }
+  return {
+    ok: true,
+    token: res.token,
+    message: res.message || 'Password updated',
+  };
 }

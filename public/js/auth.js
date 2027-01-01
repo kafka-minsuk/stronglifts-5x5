@@ -1,14 +1,9 @@
 /**
- * Client-side password gate with pure-JS SHA-256 so it works identically on
- * HTTPS (GitHub Pages), localhost, and non-HTTPS LAN Wi-Fi without storing
- * the plaintext password in public source files.
+ * Multi-user authentication store backed by Master Google Apps Script HMAC tokens.
+ * No passwords, password hashes, usernames, or private Sheet URLs live in frontend source.
  */
 
-export const AUTH_STORAGE_KEY = 'stronglifts5x5.auth.v1';
-
-// SHA-256 hex digest of the configured passcode (never stored in plaintext in public source)
-export const EXPECTED_PASSCODE_HASH =
-  'b52302c051b87a50e339f8831de8f5c788ac8977a201295a7eeace467a6c27ae';
+export const AUTH_STORAGE_KEY = 'stronglifts5x5.auth.v2';
 
 const K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -105,17 +100,7 @@ function rotr(val, bits) {
 }
 
 /**
- * Verify entered passcode against expected SHA-256 hash.
- * @param {string} input
- * @returns {boolean}
- */
-export function verifyPasscode(input) {
-  if (typeof input !== 'string') return false;
-  return sha256Hex(input.trim()) === EXPECTED_PASSCODE_HASH;
-}
-
-/**
- * Persists unlock state locally on the user's device.
+ * Persists the signed-in account's HMAC session token and Google Sheet link locally.
  */
 export class AuthStore {
   /**
@@ -123,64 +108,100 @@ export class AuthStore {
    */
   constructor(storage = typeof window !== 'undefined' ? window.localStorage : null) {
     this._storage = storage;
-    this._state = this._load();
+    this._session = this._load();
   }
 
   _load() {
-    if (!this._storage) return { unlocked: false, passcode: '' };
+    if (!this._storage) return null;
     try {
       const raw = this._storage.getItem(AUTH_STORAGE_KEY);
-      if (!raw) return { unlocked: false, passcode: '' };
+      if (!raw) return null;
       const parsed = JSON.parse(raw);
-      if (parsed && parsed.hash === EXPECTED_PASSCODE_HASH && typeof parsed.passcode === 'string') {
-        return { unlocked: true, passcode: parsed.passcode };
+      if (
+        parsed &&
+        typeof parsed.username === 'string' &&
+        parsed.username.trim() &&
+        typeof parsed.token === 'string' &&
+        parsed.token.trim()
+      ) {
+        return {
+          username: parsed.username.trim().toLowerCase(),
+          token: parsed.token.trim(),
+          sheetUrl: typeof parsed.sheetUrl === 'string' ? parsed.sheetUrl : '',
+          sheetTitle: typeof parsed.sheetTitle === 'string' ? parsed.sheetTitle : '',
+        };
       }
     } catch {
       // Ignore storage errors
     }
-    return { unlocked: false, passcode: '' };
+    return null;
   }
 
-  isUnlocked() {
-    return this._state.unlocked;
-  }
-
-  getPasscode() {
-    return this._state.passcode;
-  }
-
-  /**
-   * Attempt to unlock the app with the entered password.
-   * @param {string} input
-   * @returns {boolean}
-   */
-  unlock(input) {
-    const trimmed = String(input || '').trim();
-    if (!verifyPasscode(trimmed)) {
-      return false;
-    }
-    this._state = { unlocked: true, passcode: trimmed };
-    if (this._storage) {
-      try {
-        this._storage.setItem(
-          AUTH_STORAGE_KEY,
-          JSON.stringify({ hash: EXPECTED_PASSCODE_HASH, passcode: trimmed })
-        );
-      } catch {
-        // Ignore storage quota errors
-      }
-    }
-    return true;
-  }
-
-  lock() {
-    this._state = { unlocked: false, passcode: '' };
-    if (this._storage) {
-      try {
+  _save() {
+    if (!this._storage) return;
+    try {
+      if (!this._session) {
         this._storage.removeItem(AUTH_STORAGE_KEY);
-      } catch {
-        // Ignore storage errors
+      } else {
+        this._storage.setItem(AUTH_STORAGE_KEY, JSON.stringify(this._session));
       }
+    } catch {
+      // Ignore storage quota errors
     }
+  }
+
+  isAuthenticated() {
+    return Boolean(this._session && this._session.username && this._session.token);
+  }
+
+  getSession() {
+    return this._session;
+  }
+
+  getUsername() {
+    return this._session?.username || '';
+  }
+
+  getToken() {
+    return this._session?.token || '';
+  }
+
+  getSheetUrl() {
+    return this._session?.sheetUrl || '';
+  }
+
+  getSheetTitle() {
+    return this._session?.sheetTitle || '';
+  }
+
+  setSession({ username, token, sheetUrl = '', sheetTitle = '' }) {
+    this._session = {
+      username: String(username || '').trim().toLowerCase(),
+      token: String(token || '').trim(),
+      sheetUrl: String(sheetUrl || '').trim(),
+      sheetTitle: String(sheetTitle || '').trim(),
+    };
+    this._save();
+  }
+
+  updateToken(token) {
+    if (!this._session) return;
+    this._session = { ...this._session, token: String(token || '').trim() };
+    this._save();
+  }
+
+  updateSheetMeta({ sheetUrl, sheetTitle }) {
+    if (!this._session) return;
+    this._session = {
+      ...this._session,
+      ...(sheetUrl !== undefined ? { sheetUrl: String(sheetUrl || '').trim() } : {}),
+      ...(sheetTitle !== undefined ? { sheetTitle: String(sheetTitle || '').trim() } : {}),
+    };
+    this._save();
+  }
+
+  logout() {
+    this._session = null;
+    this._save();
   }
 }

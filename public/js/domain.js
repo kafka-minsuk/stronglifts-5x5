@@ -320,12 +320,82 @@ export function isExerciseSucceeded(activeExercise) {
 }
 
 /**
- * Validate and sanitize an incoming state object (from localStorage or import).
- * @param {unknown} raw
+ * Create a clean unconfigured catalog for a brand-new user account before syncing their Sheet.
  * @returns {AppState}
  */
-export function hydrateState(raw) {
-  const fallback = createDefaultState();
+export function createBlankAccountState() {
+  return {
+    version: STATE_VERSION,
+    exercises: [
+      {
+        id: 'pull-ups',
+        name: 'Pull Ups',
+        mode: 'bodyweight_reps',
+        currentWeight: null,
+        incrementLb: 0,
+        targetReps: null,
+        failStreak: 0,
+      },
+      {
+        id: 'squat',
+        name: 'Squats',
+        mode: 'weighted',
+        currentWeight: null,
+        incrementLb: DEFAULT_WEIGHT_INCREMENT_LB,
+        targetReps: 5,
+        failStreak: 0,
+      },
+      {
+        id: 'overhead-press',
+        name: 'Military Press',
+        mode: 'weighted',
+        currentWeight: null,
+        incrementLb: DEFAULT_WEIGHT_INCREMENT_LB,
+        targetReps: 5,
+        failStreak: 0,
+      },
+      {
+        id: 'bench-press',
+        name: 'Bench Press',
+        mode: 'weighted',
+        currentWeight: null,
+        incrementLb: DEFAULT_WEIGHT_INCREMENT_LB,
+        targetReps: 5,
+        failStreak: 0,
+      },
+      {
+        id: 'deadlift',
+        name: 'Deadlifts',
+        mode: 'weighted',
+        currentWeight: null,
+        incrementLb: DEADLIFT_WEIGHT_INCREMENT_LB,
+        targetReps: 5,
+        failStreak: 0,
+      },
+    ],
+    activeSession: null,
+    restTimer: null,
+    history: [],
+    settings: {
+      restSeconds: DEFAULT_REST_SECONDS,
+      soundEnabled: true,
+      theme: 'light',
+      sheetsWebhookUrl: DEFAULT_SHEETS_WEBHOOK_URL,
+      barWeightLb: DEFAULT_BAR_WEIGHT_LB,
+      hasMicroPlates: false,
+    },
+    lastSelectedIds: ['pull-ups', 'squat', 'overhead-press', 'bench-press', 'deadlift'],
+  };
+}
+
+/**
+ * Validate and sanitize an incoming state object (from localStorage or import).
+ * @param {unknown} raw
+ * @param {AppState} [fallbackOverride]
+ * @returns {AppState}
+ */
+export function hydrateState(raw, fallbackOverride = null) {
+  const fallback = fallbackOverride || createDefaultState();
   if (!raw || typeof raw !== 'object') return fallback;
 
   const candidate = /** @type {Record<string, any>} */ (raw);

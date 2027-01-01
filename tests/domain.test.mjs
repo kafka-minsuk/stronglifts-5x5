@@ -15,6 +15,7 @@ import {
   calculatePlatesPerSide,
   calculateWarmupSets,
   computeDeloadWeight,
+  createBlankAccountState,
   diffDateKeys,
   hydrateState,
   formatClock,
@@ -23,7 +24,8 @@ import {
   setRecordSyncStatus,
   updateActiveSessionNotes,
 } from '../public/js/domain.js';
-import { verifyPasscode, sha256Hex, AuthStore } from '../public/js/auth.js';
+import { sha256Hex, AuthStore } from '../public/js/auth.js';
+import { AppStore, storageKeyForUser } from '../public/js/store.js';
 import { buildSheetRows } from '../public/js/sheets.js';
 import { generateBeepWavDataUrl } from '../public/js/audio.js';
 
@@ -206,19 +208,69 @@ test('hydrateState safely restores valid JSON and falls back on bad input', () =
   assert.equal(fallback.exercises.length, 5);
 });
 
-test('auth computes standard SHA-256 and rejects invalid passwords', () => {
+test('auth computes standard SHA-256 and manages multi-user session tokens cleanly', () => {
   // Standard FIPS 180-4 test vector for "abc"
   assert.equal(
     sha256Hex('abc'),
     'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
   );
-  assert.equal(verifyPasscode('wrong_pass'), false);
-  assert.equal(verifyPasscode(''), false);
 
-  const auth = new AuthStore(null);
-  assert.equal(auth.isUnlocked(), false);
-  assert.equal(auth.unlock('nope'), false);
-  assert.equal(auth.isUnlocked(), false);
+  const mem = new Map();
+  const mockStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+    removeItem: (k) => mem.delete(k),
+  };
+
+  const auth = new AuthStore(mockStorage);
+  assert.equal(auth.isAuthenticated(), false);
+
+  auth.setSession({
+    username: 'Minsuk',
+    token: 'tok.123',
+    sheetUrl: 'https://docs.google.com/spreadsheets/d/abc/edit',
+    sheetTitle: 'My Log',
+  });
+  assert.equal(auth.isAuthenticated(), true);
+  assert.equal(auth.getUsername(), 'minsuk');
+  assert.equal(auth.getToken(), 'tok.123');
+  assert.equal(auth.getSheetUrl(), 'https://docs.google.com/spreadsheets/d/abc/edit');
+
+  // Persists across reload
+  const reloaded = new AuthStore(mockStorage);
+  assert.equal(reloaded.isAuthenticated(), true);
+  assert.equal(reloaded.getUsername(), 'minsuk');
+
+  reloaded.logout();
+  assert.equal(reloaded.isAuthenticated(), false);
+  assert.equal(reloaded.getUsername(), '');
+});
+
+test('AppStore isolates localStorage state cleanly per user account', () => {
+  const mem = new Map();
+  const mockStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+    removeItem: (k) => mem.delete(k),
+  };
+
+  assert.equal(storageKeyForUser('Alex'), 'stronglifts5x5.state.alex.v1');
+  const blank = createBlankAccountState();
+  assert.equal(blank.history.length, 0);
+  assert.equal(blank.exercises.find((e) => e.id === 'squat').currentWeight, null);
+
+  const store = new AppStore(mockStorage, 'minsuk');
+  store.update((s) => updateExercise(s, 'squat', { currentWeight: 124.1 }));
+  assert.equal(store.getState().exercises.find((e) => e.id === 'squat').currentWeight, 124.1);
+
+  // Switch to another user -> starts clean without leaking minsuk's weight
+  store.switchUser('alex');
+  assert.equal(store.getState().exercises.find((e) => e.id === 'squat').currentWeight, null);
+  store.update((s) => updateExercise(s, 'squat', { currentWeight: 95 }));
+
+  // Switching back to minsuk restores minsuk's weight
+  store.switchUser('minsuk');
+  assert.equal(store.getState().exercises.find((e) => e.id === 'squat').currentWeight, 124.1);
 });
 
 test('buildSheetRows formats workout date, time, sets, and progression accurately', () => {

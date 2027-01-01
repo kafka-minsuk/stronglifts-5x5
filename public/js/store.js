@@ -1,40 +1,74 @@
 import {
-  createDefaultState,
+  createBlankAccountState,
   hydrateState,
 } from './domain.js';
 
-export const STORAGE_KEY = 'stronglifts5x5.state.v1';
+export const LEGACY_STORAGE_KEY = 'stronglifts5x5.state.v1';
+
+export function storageKeyForUser(username) {
+  const clean = String(username || 'default').trim().toLowerCase();
+  return `stronglifts5x5.state.${clean}.v1`;
+}
 
 /**
- * Single-owner unidirectional state store backed by localStorage.
+ * Single-owner unidirectional state store backed by per-user localStorage namespaces.
+ * Each logged-in account keeps completely isolated exercises, active session, history, and settings.
  */
 export class AppStore {
   /**
    * @param {Storage | null} [storage]
+   * @param {string} [initialUsername]
    */
-  constructor(storage = typeof window !== 'undefined' ? window.localStorage : null) {
+  constructor(
+    storage = typeof window !== 'undefined' ? window.localStorage : null,
+    initialUsername = ''
+  ) {
     this._storage = storage;
     this._listeners = new Set();
-    this._state = this._load();
+    this._username = initialUsername ? initialUsername.trim().toLowerCase() : '';
+    this._state = this._username ? this._loadForUser(this._username) : createBlankAccountState();
   }
 
-  _load() {
-    if (!this._storage) return createDefaultState();
+  _loadForUser(username) {
+    if (!this._storage) return createBlankAccountState();
+    const key = storageKeyForUser(username);
     try {
-      const raw = this._storage.getItem(STORAGE_KEY);
-      if (!raw) return createDefaultState();
-      return hydrateState(JSON.parse(raw));
+      let raw = this._storage.getItem(key);
+      // Seamless one-time migration of legacy single-user state into minsuk's namespace
+      if (!raw && username === 'minsuk') {
+        raw = this._storage.getItem(LEGACY_STORAGE_KEY);
+      }
+      if (!raw) return createBlankAccountState();
+      return hydrateState(JSON.parse(raw), createBlankAccountState());
     } catch {
-      return createDefaultState();
+      return createBlankAccountState();
     }
   }
 
   _save() {
-    if (!this._storage) return;
+    if (!this._storage || !this._username) return;
     try {
-      this._storage.setItem(STORAGE_KEY, JSON.stringify(this._state));
+      this._storage.setItem(storageKeyForUser(this._username), JSON.stringify(this._state));
     } catch {
       // Ignore storage quota errors in restricted browsing modes
+    }
+  }
+
+  getUsername() {
+    return this._username;
+  }
+
+  /**
+   * Switch active storage namespace to another account without leaking prior user state.
+   * @param {string} username
+   */
+  switchUser(username) {
+    const clean = String(username || '').trim().toLowerCase();
+    this._username = clean;
+    this._state = clean ? this._loadForUser(clean) : createBlankAccountState();
+    this._save();
+    for (const listener of this._listeners) {
+      listener(this._state);
     }
   }
 
@@ -44,7 +78,7 @@ export class AppStore {
   }
 
   /**
-   * Apply a pure state updater function, persist, and notify subscribers.
+   * Apply a pure state updater function, persist under the active user, and notify subscribers.
    * @param {(state: import('./domain.js').AppState) => import('./domain.js').AppState} updater
    */
   update(updater) {
@@ -67,20 +101,17 @@ export class AppStore {
     return () => this._listeners.delete(listener);
   }
 
-  /** Export full state as formatted JSON string. */
   exportJson() {
     return JSON.stringify(this._state, null, 2);
   }
 
-  /** Import and validate JSON backup. */
   importJson(jsonText) {
     const parsed = JSON.parse(jsonText);
-    const hydrated = hydrateState(parsed);
+    const hydrated = hydrateState(parsed, createBlankAccountState());
     this.update(() => hydrated);
   }
 
-  /** Reset all app data back to initial defaults. */
   resetAll() {
-    this.update(() => createDefaultState());
+    this.update(() => createBlankAccountState());
   }
 }
